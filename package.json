@@ -1,0 +1,12 @@
+{
+  "name": "meridian-map-tools",
+  "version": "1.2.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test --test-concurrency=1",
+    "check:map": "node scripts/check-map.js",
+    "verify": "npm test && npm run check:map"
+  }
+}

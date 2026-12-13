@@ -1,0 +1,39 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const {version} = require('../package.json');
+
+const inputs = [
+  'packages/terrain/index.js',
+  'src/map-layers-core.js', 'src/camera-probe.js', 'src/results.js',
+  'src/terrain.js', 'src/overlays.js', 'src/ruler.js', 'src/map-layers.js'
+];
+function build() {
+  const license = fs.readFileSync(path.join(__dirname, '../LICENSE'), 'utf8');
+  const sources = inputs.map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8'));
+  return `// ==UserScript==
+// @name         Meridian Map Tools
+// @namespace    meridian-tools/map-tools
+// @version      ${version}
+// @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
+// @license      MIT
+// @match        https://www.geoguessr.com/*
+// @run-at       document-start
+// @noframes
+// @grant        unsafeWindow
+// ==/UserScript==
+
+/*
+${license}*/
+(function (window, globalThis, module) {
+"use strict";
+if (window.top !== window) return;
+${sources.join('\n')}
+})(unsafeWindow, {});
+`;
+}
+
+module.exports = build;
+module.exports.inputs = inputs;
+if (require.main === module) {
+  fs.writeFileSync(path.join(__dirname, '../userscript/meridian-map-tools.user.js'), build());
+}
