@@ -37,3 +37,15 @@ test('saved locations export in the map format and are capped', () => {
   storage.setItem(S.KEY, '{bad json');
   assert.equal(S.createSaved(storage).count, 0);
 });
+
+test('saved locations keep Google\'s place name for spots with no known country', () => {
+  const s = S.createSaved(memory());
+  s.add({lat: 45.1, lng: 7.2, panoId: 'q', place: '  Strada   Provinciale 23 ', tags: ['explored']});
+  s.add({lat: 45.1, lng: 7.2, panoId: 'q', tags: ['answer'], countryCode: 'it'});
+  const [e] = s.all();
+  assert.equal(e.place, 'Strada Provinciale 23');
+  assert.equal(e.countryCode, 'it');
+  assert.deepEqual(s.exportMap().customCoordinates[0].extra, {tags: ['explored', 'answer'], place: 'Strada Provinciale 23'});
+  s.add({lat: 1, lng: 1, place: 42});
+  assert.equal(s.all()[1].place, null);
+});

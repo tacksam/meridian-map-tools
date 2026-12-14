@@ -376,6 +376,7 @@ function fixture() {
     }
     setPano(id) { this.pano = id; const d = panoData(id); this.pos = d?.location.latLng; this._fire('pano_changed'); this._fire('position_changed'); this.paint(); }
     getPano() { return this.pano; }
+    getLocation() { return {pano: this.pano, latLng: this.pos, description: 'Wattle Flat Road'}; }
     getPosition() { return this.pos; }
     setPov(p) { this.pov = {...p}; this._fire('pov_changed'); this.paint(); }
     getPov() { return this.pov; }
@@ -643,7 +644,7 @@ async function check() {
   expect(find('[data-sv="save"]').getAttribute('aria-pressed') === 'true', 'save button does not show the saved state');
   expect(/Saved · 1 in your list/.test(svPanel().textContent) && find('[data-toggle="saved"]').dataset.count === '1', 'save from the panel');
   toggle('saved');
-  expect(all('.meridian-layers-saved li').length === 1 && /Australia/.test(find('.meridian-layers-saved').textContent) && /answer/.test(find('.meridian-layers-saved').textContent), 'saved list');
+  expect(all('.meridian-layers-saved li').length === 1 && /Wattle Flat Road, Australia/.test(find('.meridian-layers-saved').textContent) && /answer/.test(find('.meridian-layers-saved').textContent), 'saved list');
   find('[data-saved="clear"]').click();
   find('[data-saved="clear-no"]').click();
   expect(all('.meridian-layers-saved li').length === 1, 'clear without confirming');

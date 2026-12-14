@@ -353,7 +353,8 @@
       if (typeof opts.save !== 'function') { status('Saving unavailable'); return; }
       const origin = state.origin || {};
       const tag = origin.what === 'the answer' ? 'answer' : origin.what === 'your guess' ? 'guess' : 'explored';
-      const count = opts.save({...view(), countryCode: origin.country || null, tags: [tag]});
+      const loc = state.pano.getLocation?.() || {};
+      const count = opts.save({...view(), countryCode: origin.country || null, place: loc.description || loc.shortDescription || null, tags: [tag]});
       status(Number.isFinite(count) ? `Saved · ${count} in your list` : 'Save failed');
       syncSaved();
     }

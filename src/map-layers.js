@@ -196,8 +196,10 @@
   function savedPanel(entry) {
     const list = saved.all().slice(-5).reverse();
     const when = t => { try { return new Date(t).toLocaleDateString(undefined, {month: "short", day: "numeric"}); } catch { return ""; } };
-    const name = code => { if (!code) return "Unknown country"; try { return new Intl.DisplayNames(["en"], {type: "region"}).of(code.toUpperCase()) || code; } catch { return code.toUpperCase(); } };
-    const rows = list.map(e => `<li><span>${esc(name(e.countryCode))} <i>${esc(e.tags.join(", "))} · ${esc(when(e.savedAt))}</i></span><button type="button" class="meridian-layers-x" data-saved="remove" data-id="${esc(e.id)}" data-tip="Remove" aria-label="Remove ${esc(name(e.countryCode))}">×</button></li>`).join("");
+    const country = code => { try { return new Intl.DisplayNames(["en"], {type: "region"}).of(code.toUpperCase()) || code.toUpperCase(); } catch { return code.toUpperCase(); } };
+    // Country when the round told us; else Google's name for the spot; else its coordinates.
+    const name = e => [e.place, e.countryCode && country(e.countryCode)].filter(Boolean).join(", ") || `${e.lat.toFixed(4)}, ${e.lng.toFixed(4)}`;
+    const rows = list.map(e => `<li><span>${esc(name(e))} <i>${esc(e.tags.join(", "))} · ${esc(when(e.savedAt))}</i></span><button type="button" class="meridian-layers-x" data-saved="remove" data-id="${esc(e.id)}" data-tip="Remove" aria-label="Remove ${esc(name(e))}">×</button></li>`).join("");
     const actions = !saved.count ? "" : entry.confirmClear
       ? `<div class="meridian-layers-confirm">Clear ${saved.count} saved location${saved.count === 1 ? "" : "s"}? <button type="button" class="meridian-layers-act" data-saved="clear-yes">Yes, clear</button><button type="button" class="meridian-layers-act" data-saved="clear-no">No</button></div>`
       : `<div class="meridian-layers-actions"><button type="button" class="meridian-layers-act" data-saved="export">Export for Map Making App</button><button type="button" class="meridian-layers-act" data-saved="copy">Copy JSON</button><button type="button" class="meridian-layers-act" data-saved="clear">Clear all</button></div>`;
@@ -303,6 +305,7 @@
 .meridian-layers-tg[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:1px;top:1px;min-width:13px;height:13px;padding:0 3px;border-radius:7px;background:#ff8a1f;color:#12151f;font:700 8px/13px system-ui,sans-serif;text-align:center}
 .meridian-layers-saved ul{list-style:none;margin:6px 0;padding:0;display:grid;gap:3px}
 .meridian-layers-saved li{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 4px 4px 7px;border-radius:7px;background:rgba(255,255,255,.05)}
+.meridian-layers-saved li>span{min-width:0;overflow-wrap:anywhere}
 .meridian-layers-saved li i{font-style:normal;color:#b9bccb}
 .meridian-layers-x{border:0;background:transparent;color:#b9bccb;font:600 15px/1 system-ui,sans-serif;width:22px;height:22px;border-radius:6px;cursor:pointer;flex:none}
 .meridian-layers-x:hover{background:rgba(255,255,255,.1);color:#ffcf4a}

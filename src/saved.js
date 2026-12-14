@@ -20,7 +20,10 @@
       heading: round(((num(v.heading, 0) % 360) + 360) % 360, 2),
       pitch: round(Math.max(-90, Math.min(90, num(v.pitch, 0))), 2),
       zoom: round(Math.max(0, Math.min(5, num(v.zoom, 0))), 2),
-      countryCode: code, tags, savedAt: num(v.savedAt, Date.now())
+      countryCode: code,
+      // Google's own name for the spot (road, town), when it has one.
+      place: typeof v.place === 'string' && v.place.trim() ? v.place.trim().replace(/\s+/g, ' ').slice(0, 120) : null,
+      tags, savedAt: num(v.savedAt, Date.now())
     };
   }
   // Within about a metre counts as the same spot.
@@ -44,6 +47,7 @@
       if (i >= 0) {
         entry.tags = [...new Set([...list[i].tags, ...entry.tags])];
         entry.countryCode ||= list[i].countryCode;
+        entry.place ||= list[i].place;
         list.splice(i, 1);
       }
       list.push(entry);
@@ -60,7 +64,7 @@
     function clear() { list = []; persist(); }
     function exportMap(name = 'Meridian saved locations') {
       return {name, customCoordinates: list.map(e => ({lat: e.lat, lng: e.lng, heading: e.heading, pitch: e.pitch, zoom: e.zoom,
-        panoId: e.panoId, countryCode: e.countryCode, extra: {tags: e.tags}}))};
+        panoId: e.panoId, countryCode: e.countryCode, extra: {tags: e.tags, ...(e.place ? {place: e.place} : {})}}))};
     }
     return {add, remove, clear, exportMap, has: panoId => !!panoId && list.some(e => e.panoId === panoId), get count() { return list.length; }, all: () => list.slice()};
   }
