@@ -606,8 +606,14 @@ async function check() {
   const zoomBefore = map.getZoom();
   map.setZoom(3); map._fire('zoom_changed');
   expect(!find('#coverage.on') && /shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not hidden zoomed out');
-  map.setZoom(Math.max(6, zoomBefore)); map._fire('zoom_changed');
+  map.setZoom(Math.max(9, zoomBefore)); map._fire('zoom_changed');
   expect(find('#coverage.on') && !/shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not back zoomed in');
+  map.setZoom(zoomBefore); map._fire('zoom_changed');
+  // The cut-off is a setting: "Any zoom" shows it even zoomed far out.
+  select('[data-coverage-zoom]', '0');
+  map.setZoom(3); map._fire('zoom_changed');
+  expect(find('#coverage.on'), 'coverage hidden with "Any zoom"');
+  select('[data-coverage-zoom]', '8');
   map.setZoom(zoomBefore); map._fire('zoom_changed');
   find('[data-rugged]').click();
   await until(() => tiles.dataset.layer === 'meridian-rugged' && tiles.children.length === 8, 'ruggedness overlay');

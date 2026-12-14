@@ -10,7 +10,7 @@ function createMapStyle(C, terrain, options = {}) {
   const onError = options.onError;
   const onCoverageShown = options.onCoverageShown || (() => {});
   // Zoomed out further than this, coverage paints whole countries blue.
-  const COVERAGE_MIN_ZOOM = 5;
+  const COVERAGE_MIN_ZOOM = 8;
   const TYPES = {road: "roadmap", satellite: "hybrid", terrain: "terrain"};
   const LABELS = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
   const ORDER = ["road", "satellite", "terrain"];
@@ -119,7 +119,7 @@ function createMapStyle(C, terrain, options = {}) {
     div?.style?.removeProperty?.("--meridian-coverage-opacity");
   }
 
-  function setCoverage(map, entry, on, opacity = 1) {
+  function setCoverage(map, entry, on, opacity = 1, minZoom = COVERAGE_MIN_ZOOM) {
     const [st, h] = parts(map, entry);
     if (!on) {
       h.coverage?.setMap(null);
@@ -134,12 +134,17 @@ function createMapStyle(C, terrain, options = {}) {
     }
     const Layer = maps()?.StreetViewCoverageLayer;
     if (!Layer) return false;
-    if (!h.coverage) {
+    h.coverageMin = Number.isFinite(Number(minZoom)) ? Number(minZoom) : COVERAGE_MIN_ZOOM;
+    if (h.coverage) {
+      // The cut-off may have changed in settings: look again.
+      st.coverageHidden = null;
+      h.coverageFollow?.();
+    } else {
       h.coverage = new Layer();
-      // Shown only from region zoom in; the panel says so while hidden.
-      const follow = () => {
+      // Shown only from the chosen zoom in; the panel says so while hidden.
+      const follow = h.coverageFollow = () => {
         if (!h.coverage) return;
-        const hidden = !(Number(map.getZoom?.()) >= COVERAGE_MIN_ZOOM);
+        const hidden = !(Number(map.getZoom?.()) >= h.coverageMin);
         if (hidden === st.coverageHidden) return;
         st.coverageHidden = hidden;
         h.coverage.setMap(hidden ? null : map);

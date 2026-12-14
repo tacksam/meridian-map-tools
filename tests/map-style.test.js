@@ -171,7 +171,7 @@ test('coverage uses the official layer, with opacity where its tiles can take it
   assert.equal(map.listenerCount, 0);
 
   // Zoomed far out the layer is off the map until the zoom comes back.
-  style.setCoverage(map, entry, true, 1);
+  style.setCoverage(map, entry, true, 1, 5);
   const layer = layers[layers.length - 1];
   map.zoom = 3; map.trigger('zoom_changed');
   assert.equal(layer.map, null);
@@ -179,6 +179,12 @@ test('coverage uses the official layer, with opacity where its tiles can take it
   map.zoom = 6; map.trigger('zoom_changed');
   assert.equal(layer.map, map);
   assert.equal(entry.style.coverageHidden, false);
+  // A higher cut-off from settings applies at once.
+  style.setCoverage(map, entry, true, 1, 8);
+  assert.equal(layer.map, null);
+  assert.equal(entry.style.coverageHidden, true);
+  style.setCoverage(map, entry, true, 1, 0);
+  assert.equal(layer.map, map);
   style.setCoverage(map, entry, false);
   assert.equal(map.listenerCount, 0);
 

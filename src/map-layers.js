@@ -7,6 +7,8 @@
   const MAP_TYPES = ['road', 'satellite', 'terrain'];
   const COVERAGE_OPACITY = [20, 30, 40, 50, 60, 70, 80, 90, 100];
   const RELIEF_OPACITY = [30, 40, 50, 60, 70, 80, 90, 100];
+  // From which map zoom coverage lines show: 0 always, 6 country, 8 region, 11 city.
+  const COVERAGE_ZOOM = [0, 6, 8, 11];
   const OLD_OPACITY = [25, 50, 75, 100];
   function preferences(saved) {
     const s = saved && typeof saved === 'object' ? saved : {};
@@ -25,13 +27,14 @@
       coverage: enabled.coverage && s.coverage === true,
       coverageOpacity: COVERAGE_OPACITY.includes(s.coverageOpacity) ? s.coverageOpacity : 80,
       reliefOpacity: RELIEF_OPACITY.includes(s.reliefOpacity) ? s.reliefOpacity : 100,
+      coverageZoom: COVERAGE_ZOOM.includes(s.coverageZoom) ? s.coverageZoom : 8,
       units: s.units === 'imperial' ? 'imperial' : 'metric'
     };
   }
   const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
   // Map clicks with coverage on search a radius that matches the zoom.
   const clickRadius = metresPerPixel => Math.round(Math.max(50, Math.min(250000, metresPerPixel * 40)));
-  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, RELIEF_OPACITY, preferences, nextMapType, clickRadius};
+  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, RELIEF_OPACITY, COVERAGE_ZOOM, preferences, nextMapType, clickRadius};
   root.MeridianPrefs = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -136,7 +139,7 @@
         safely("shading", () => mapStyle.setReliefOpacity?.(map, entry, prefs.reliefOpacity / 100));
       }
       if (all || changed === "coverage") {
-        if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100));
+        if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100, prefs.coverageZoom));
         entry.coverage = coverageOn();
       }
       if (all || changed === "rugged") {
@@ -287,6 +290,8 @@
         <option value="metric"${prefs.units === "metric" ? " selected" : ""}>Metres / km</option>
         <option value="imperial"${prefs.units === "imperial" ? " selected" : ""}>Feet / miles</option>
       </select></label>
+      <label>Coverage shows from <select data-coverage-zoom${prefs.enabled.coverage ? "" : " disabled"}>${[[0, "Any zoom"], [6, "Country zoom"], [8, "Region zoom (default)"], [11, "City zoom"]].map(([v, text]) =>
+        `<option value="${v}"${prefs.coverageZoom === v ? " selected" : ""}>${text}</option>`).join("")}</select></label>
       <label class="meridian-layers-check"><input type="checkbox" data-rugged${prefs.rugged ? " checked" : ""}${styleOn() ? "" : " disabled"}>Ruggedness overlay</label>
       <button type="button" class="meridian-layers-act" data-reset>Reset settings</button>
       <div class="meridian-layers-note" role="status">${temporary ? "Storage unavailable. Changes last until reload." : "Preferences stay in this browser."}</div>
@@ -326,7 +331,7 @@
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -454,6 +459,14 @@
       }
       savePrefs();
       refreshAll();
+      return;
+    }
+    if (target.matches("[data-coverage-zoom]")) {
+      const value = Number(target.value);
+      if (!P.COVERAGE_ZOOM.includes(value)) return;
+      prefs.coverageZoom = value;
+      savePrefs();
+      refreshAll("coverage");
       return;
     }
     if (target.matches("[data-units]")) {
