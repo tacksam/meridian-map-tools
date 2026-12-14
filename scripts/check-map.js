@@ -587,9 +587,25 @@ async function check() {
   peeks[1].dispatchEvent(new Event('mouseenter'));
   await until(() => /Nearest coverage .* away|On coverage/.test(find('.meridian-peek-card').textContent), 'guess card');
   peeks[1].dispatchEvent(new Event('mouseleave'));
-  peeks[0].click();
-  await until(() => svPanel() && pano() === 'answer-pano', 'peek click');
-  expect(/Answer/.test(find('[data-sv-text="title"]').textContent), 'panel title');
+  // GeoGuessr's real pin sits above every map pane and opens Google Maps.
+  // A click on it reaches our target instead; Ctrl-click keeps GeoGuessr's.
+  const r0 = peeks[0].getBoundingClientRect();
+  const cover = document.createElement('div');
+  cover.style.cssText = `position:fixed;left:${r0.left}px;top:${r0.top}px;width:${r0.width}px;height:${r0.height}px;z-index:2000`;
+  map.getDiv().append(cover);
+  let geoPin = 0;
+  cover.addEventListener('click', e => { e.stopPropagation(); geoPin++; });
+  const at = {clientX: r0.left + r0.width / 2, clientY: r0.top + r0.height / 2, bubbles: true, button: 0};
+  expect(document.elementFromPoint(at.clientX, at.clientY) === cover, 'cover not on top');
+  cover.dispatchEvent(new MouseEvent('click', {...at, ctrlKey: true}));
+  expect(geoPin === 1 && !svPanel(), 'Ctrl-click should stay with the page');
+  cover.dispatchEvent(new MouseEvent('mousemove', at));
+  await until(() => /Click to open Street View/.test(find('.meridian-peek-card')?.textContent) && !find('.meridian-peek-card').hidden, 'hover through the page pin');
+  cover.dispatchEvent(new MouseEvent('click', at));
+  await until(() => svPanel() && pano() === 'answer-pano', 'peek click through the page pin');
+  expect(geoPin === 1, 'the page pin also got the click');
+  cover.remove();
+  expect(/Answer/.test(find('[data-sv-text="title"]').textContent), 'panel title: ' + find('[data-sv-text="title"]').textContent);
   // The movement path from play is drawn on the result, with its button.
   expect(pathLines().length === 1 && find('[data-toggle="path"]').getAttribute('aria-pressed') === 'true', 'movement path on the result');
   toggle('path');

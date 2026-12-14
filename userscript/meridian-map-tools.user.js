@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.1.0
+// @version      2.1.1
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -2275,6 +2275,46 @@ else globalThis.createMapStyle = createMapStyle;
       const overlay = new Peeks();
       overlay.setMap(map);
       return overlay;
+    }
+
+    // GeoGuessr draws its pins above every map pane, so on the real page its
+    // pin gets the pointer first (and opens Google Maps in a new tab). Pointer
+    // events on one of our targets go to the target instead: caught on the
+    // window before the page sees them. Ctrl, Cmd or Shift keeps GeoGuessr's
+    // own click; our toolbar, card and panel are never taken over.
+    let hovered = null;
+    function hit(e) {
+      if (!layers.size || !Number.isFinite(e.clientX) || !allowed()) return null;
+      const top = doc.elementFromPoint?.(e.clientX, e.clientY);
+      if (!top || top.closest?.('.meridian-peek, .meridian-layers, .meridian-peek-card, .meridian-sv')) return null;
+      for (const [map, layer] of layers) {
+        if (!map.getDiv?.()?.contains(top)) continue;
+        for (const n of layer.overlay.nodes) {
+          const r = n.getBoundingClientRect();
+          if (r.width && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return n;
+        }
+      }
+      return null;
+    }
+    if (win.addEventListener && !win.meridianPeekPointer) {
+      win.meridianPeekPointer = true;
+      win.addEventListener('mousemove', e => {
+        const n = hit(e);
+        if (n === hovered) return;
+        hovered?.dispatchEvent(new win.MouseEvent('mouseleave'));
+        hovered = n;
+        n?.dispatchEvent(new win.MouseEvent('mouseenter'));
+      }, true);
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        win.addEventListener(type, e => {
+          if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          const n = hit(e);
+          if (!n) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (type === 'click') n.click();
+        }, true);
+      }
     }
 
     // Show the targets for this RoundSet on this map (or none).
