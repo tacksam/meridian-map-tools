@@ -62,7 +62,7 @@
       return {name, customCoordinates: list.map(e => ({lat: e.lat, lng: e.lng, heading: e.heading, pitch: e.pitch, zoom: e.zoom,
         panoId: e.panoId, countryCode: e.countryCode, extra: {tags: e.tags}}))};
     }
-    return {add, remove, clear, exportMap, get count() { return list.length; }, all: () => list.slice()};
+    return {add, remove, clear, exportMap, has: panoId => !!panoId && list.some(e => e.panoId === panoId), get count() { return list.length; }, all: () => list.slice()};
   }
 
   const api = {createSaved, clean, KEY, CAP};

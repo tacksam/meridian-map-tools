@@ -20,15 +20,17 @@ The screenshots show the real userscript on a simulated result page in Chrome, w
 
 ## The toolbar
 
+Hover or focus any button for a quick label. One menu (map style, saved locations or settings) is open at a time; Escape or its × closes it.
+
 | Button | What it does |
 | --- | --- |
-| Map style | Cycles Road → Satellite → Terrain. The icon shows the style you get next. Where Google has no terrain, Map Tools paints its own relief shading instead. |
+| Map style | Shows the style you are on. Click it to pick Road, Satellite or Terrain, or switch the ruggedness overlay. Where Google has no terrain, Map Tools paints its own relief shading, with a Shading slider under the toolbar. |
 | Coverage | Shows Google's Street View coverage (blue lines) once you zoom in to a region; Settings changes from which zoom. A slider under the toolbar sets its strength. Click a line, or anywhere near one, to open the nearest panorama. |
 | Ruler | Click points to measure a path; double-click ends a line. While it is on, map clicks belong to the ruler. |
 | Movement path | Shows where you walked in Street View during the round (dashed orange, a dot where you stopped). Only appears when there is a path. |
 | Saved locations | Your saved views, with export for Map Making App. The badge shows how many. |
 | Plonkit | Opens the answer country's Plonkit guide (on a summary: the round you chose). Grey when the answer country is unknown. |
-| Settings | Show or hide each tool, choose from which zoom coverage shows, ruler units, movement recording and the ruggedness overlay, or reset. Escape closes it. |
+| Settings | Grouped by tool: from which zoom coverage shows, ruler units, movement recording, and which toolbar buttons appear. Reset all is at the bottom. |
 
 On a game summary a round chooser (1–5, All) appears under the toolbar and fits the map to that round's guess and answer. It never hides GeoGuessr's own pins.
 
@@ -48,7 +50,7 @@ A split view inside the result map: beside it on wide screens, below it on narro
 | Back to where you started | |
 | Save this view to your locations | |
 | Copy a screenshot (Shift-click saves a PNG) | |
-| Open in Google Maps, copy that link | |
+| More (⋯): open in Google Maps, copy that link | |
 | Fullscreen | |
 | Close | Esc |
 
@@ -56,7 +58,7 @@ The keys work only while the panel is open and you are not typing in a field. Th
 
 ### Movement path
 
-While you play a round, Map Tools notes where GeoGuessr's Street View moves to and draws nothing. After your guess the path appears on the result; on a summary, every round's path (or the chosen round's). The positions stay in this browser tab only. Turn it off in Settings → Record my movement, which also forgets recorded paths. No-move games have no path.
+While you play a round, Map Tools notes where GeoGuessr's Street View moves to and draws nothing. After your guess the path appears on the result; on a summary, every round's path (or the chosen round's). The positions stay in this browser tab only. Turn it off in Settings → Movement path → Record during rounds, which also forgets recorded paths. No-move games have no path.
 
 ### Saved locations
 
@@ -68,7 +70,7 @@ If the Meridian Stats userscript is installed in the same browser, the answer ca
 
 ### Ruggedness
 
-An optional overlay (Settings → Ruggedness overlay) that highlights slopes and leaves flat ground clear, painted from elevation tiles.
+An optional overlay (Map style menu → Ruggedness overlay) that highlights slopes and leaves flat ground clear, painted from elevation tiles.
 
 ![Ruggedness on the simulated map](docs/ruggedness.png)
 

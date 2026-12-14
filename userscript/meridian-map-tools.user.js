@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.1.1
+// @version      2.2.0
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -315,6 +315,73 @@ const MERIDIAN_TERRAIN_SOURCE = "// Meridian Terrain · MIT\n(function (root) {\
   const terrain = root.MeridianTerrain || require('../packages/terrain');
   const api = {...terrain, distance, pathLength, formatDistance, layersAllowed, plonkitLink, nextTerrain};
   root.MeridianMapLayersCore = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+(function (root) {
+  'use strict';
+  // Fast tooltips for icon buttons: name, state and shortcut appear under the
+  // button 150 ms after hover or keyboard focus. The browser's own title
+  // tooltip takes about a second and never shows on touch. The tip lives on
+  // <body> (fixed), so no scrolling panel clips it.
+  const CSS = '.meridian-tip{position:fixed;z-index:2147483600;pointer-events:none;max-width:240px;padding:5px 8px;border-radius:7px;' +
+    'background:#0b0d14;color:#f2f2f6;font:600 11px/1.3 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 2px 8px rgba(0,0,0,.4)}';
+  const DELAY = 150;
+
+  function attach(container) {
+    const doc = container?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (!doc?.createElement || !win || typeof container.addEventListener !== 'function') return {hide() {}};
+    if (!doc.getElementById?.('meridian-tip-style')) {
+      const style = doc.createElement('style');
+      style.id = 'meridian-tip-style';
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).append(style);
+    }
+    let tip = null, timer = null, current = null;
+    function hide() {
+      clearTimeout(timer);
+      timer = null;
+      current = null;
+      tip?.remove();
+      tip = null;
+    }
+    function show(el) {
+      const text = el.getAttribute('data-tip');
+      if (!text || !el.isConnected) return;
+      tip = doc.createElement('div');
+      tip.className = 'meridian-tip';
+      tip.setAttribute('role', 'tooltip');
+      tip.textContent = text;
+      (doc.body || doc.documentElement).append(tip);
+      const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+      const left = Math.max(4, Math.min(win.innerWidth - t.width - 4, r.left + r.width / 2 - t.width / 2));
+      let top = r.bottom + 6;
+      if (top + t.height > win.innerHeight - 4) top = r.top - t.height - 6;
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+    }
+    function enter(e) {
+      const el = e.target?.closest?.('[data-tip]');
+      if (!el || !container.contains(el) || el === current) return;
+      hide();
+      current = el;
+      timer = setTimeout(() => { if (current === el) show(el); }, DELAY);
+    }
+    function leave(e) {
+      const el = e.target?.closest?.('[data-tip]');
+      if (el && el === current && !el.contains(e.relatedTarget)) hide();
+    }
+    container.addEventListener('mouseover', enter);
+    container.addEventListener('mouseout', leave);
+    container.addEventListener('focusin', enter);
+    container.addEventListener('focusout', hide);
+    container.addEventListener('pointerdown', hide);
+    return {hide};
+  }
+
+  const api = {attach};
+  root.MeridianTips = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
@@ -1637,9 +1704,11 @@ else globalThis.createMapStyle = createMapStyle;
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
-    save: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/>'),
+    save: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/><path d="M12 7.5v6M9 10.5h6"/>'),
+    saved: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z" fill="currentColor"/>'),
     shot: svg('<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>'),
-    north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
+    north: svg('<circle cx="12" cy="12" r="9.5"/><path d="M9.5 16V8.5l5 7.5V8.5"/>'),
+    more: svg('<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/>'),
     start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
     maps: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
     copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
@@ -1666,6 +1735,13 @@ else globalThis.createMapStyle = createMapStyle;
 .meridian-sv-btn:hover{background:rgba(255,255,255,.14);color:#ffcf4a}
 .meridian-sv-btn:disabled{opacity:.4;cursor:default;color:#f2f2f6;background:rgba(255,255,255,.07)}
 .meridian-sv-btn svg{width:16px;height:16px}
+.meridian-sv-btn.on{background:#ffcf4a;color:#12151f}
+.meridian-sv-more{position:relative;display:inline-flex}
+.meridian-sv-menu{position:absolute;right:0;top:34px;z-index:3;display:grid;min-width:200px;padding:4px;border-radius:10px;background:#1b1f2c;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 8px 24px rgba(0,0,0,.45)}
+.meridian-sv-menu[hidden]{display:none}
+.meridian-sv-menu>*{display:flex;align-items:center;gap:8px;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:#f2f2f6;font:600 12px system-ui,sans-serif;text-decoration:none;cursor:pointer;text-align:left}
+.meridian-sv-menu>*:hover,.meridian-sv-menu>*:focus-visible{background:rgba(255,255,255,.09);color:#ffcf4a}
+.meridian-sv-menu svg{width:16px;height:16px;flex:none}
 .meridian-sv-sep{width:1px;height:18px;background:rgba(255,255,255,.12);margin:0 2px}
 .meridian-sv[data-layout=bottom] .meridian-sv-bar{padding:10px 8px 6px;gap:4px 8px}
 .meridian-sv[data-layout=bottom] .meridian-sv-btn,.meridian-sv[data-layout=bottom] select{height:28px;min-width:28px;padding:0 5px}
@@ -1714,19 +1790,26 @@ else globalThis.createMapStyle = createMapStyle;
       return `<div class="meridian-sv-bar">
   <div class="meridian-sv-title"><b data-sv-text="title"></b><div class="meridian-sv-sub" data-sv-text="sub"></div></div>
   <div class="meridian-sv-tools" role="toolbar" aria-label="Street View controls">
-    <select data-sv="date" aria-label="Coverage date" title="Coverage date"></select>
-    <button type="button" class="meridian-sv-btn" data-sv="back" title="Back 100 m (4)" aria-label="Back 100 metres" aria-keyshortcuts="4">−100<span class="meridian-sv-unit">&nbsp;m</span></button>
-    <button type="button" class="meridian-sv-btn" data-sv="forward" title="Forward 100 m (3)" aria-label="Forward 100 metres" aria-keyshortcuts="3">+100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <select data-sv="date" aria-label="Coverage date" data-tip="Coverage date at this spot"></select>
     <span class="meridian-sv-sep" aria-hidden="true"></span>
-    <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
-    <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
-    <button type="button" class="meridian-sv-btn" data-sv="save" title="Save this view to your locations" aria-label="Save this view">${ICONS.save}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="shot" title="Copy screenshot (Shift-click saves it)" aria-label="Copy screenshot">${ICONS.shot}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="back" data-tip="Back 100 m · 4" aria-label="Back 100 metres" aria-keyshortcuts="4">−100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <button type="button" class="meridian-sv-btn" data-sv="forward" data-tip="Forward 100 m · 3" aria-label="Forward 100 metres" aria-keyshortcuts="3">+100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <span class="meridian-sv-sep" aria-hidden="true"></span>
+    <button type="button" class="meridian-sv-btn" data-sv="north" data-tip="Face north · N" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="start" data-tip="Back to where you started" aria-label="Back to start">${ICONS.start}</button>
+    <span class="meridian-sv-sep" aria-hidden="true"></span>
+    <button type="button" class="meridian-sv-btn" data-sv="save" data-tip="Save this view" aria-label="Save this view" aria-pressed="false">${ICONS.save}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
+    <span class="meridian-sv-more">
+      <button type="button" class="meridian-sv-btn" data-sv="more" data-tip="More" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${ICONS.more}</button>
+      <span class="meridian-sv-menu" role="menu" hidden>
+        <a role="menuitem" data-sv="maps" target="_blank" rel="noopener noreferrer">${ICONS.maps}<span>Open in Google Maps</span></a>
+        <button type="button" role="menuitem" data-sv="copy">${ICONS.copy}<span>Copy Google Maps link</span></button>
+      </span>
+    </span>
+    <button type="button" class="meridian-sv-btn" data-sv="full" data-tip="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
   </div>
-  <button type="button" class="meridian-sv-btn meridian-sv-close" data-sv="close" title="Close (Esc)" aria-label="Close Street View" aria-keyshortcuts="Escape">${ICONS.close}</button>
+  <button type="button" class="meridian-sv-btn meridian-sv-close" data-sv="close" data-tip="Close · Esc" aria-label="Close Street View" aria-keyshortcuts="Escape">${ICONS.close}</button>
   <div class="meridian-sv-hist" data-sv-text="history"></div>
 </div>
 <div class="meridian-sv-view"></div>
@@ -1847,6 +1930,7 @@ else globalThis.createMapStyle = createMapStyle;
       if (!state) return;
       const id = state.pano.getPano?.();
       syncLink();
+      syncSaved();
       syncMarker();
       const here = pos();
       const o = state.origin;
@@ -1894,10 +1978,32 @@ else globalThis.createMapStyle = createMapStyle;
         status(sign > 0 ? 'No Street View ahead' : 'No Street View behind');
       } finally { stepping = false; }
     }
+    function menu(open) {
+      const m = q('.meridian-sv-menu'), b = q('[data-sv="more"]');
+      if (!m || !b) return false;
+      const was = m.hidden === false;
+      m.hidden = !open;
+      b.setAttribute('aria-expanded', String(!!open));
+      if (open) m.querySelector('[role="menuitem"]')?.focus();
+      else if (was && m.contains(doc.activeElement)) b.focus();
+      return was;
+    }
+    // The save button shows whether this panorama is already saved.
+    function syncSaved() {
+      const b = q('[data-sv="save"]');
+      if (!b) return;
+      const on = !!opts.isSaved?.(state?.pano?.getPano?.());
+      b.classList?.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.innerHTML = on ? ICONS.saved : ICONS.save;
+      if (b.dataset) b.dataset.tip = on ? 'Saved · press again to update the view' : 'Save this view';
+    }
     function act(action) {
       if (!state) return;
       if (!allowed()) { close(); return; }
-      if (action === 'close') close();
+      if (action !== 'more') menu(false);
+      if (action === 'more') menu(q('.meridian-sv-menu')?.hidden);
+      else if (action === 'close') close();
       else if (action === 'forward') step(1);
       else if (action === 'back') step(-1);
       else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
@@ -1914,7 +2020,8 @@ else globalThis.createMapStyle = createMapStyle;
       const origin = state.origin || {};
       const tag = origin.what === 'the answer' ? 'answer' : origin.what === 'your guess' ? 'guess' : 'explored';
       const count = opts.save({...view(), countryCode: origin.country || null, tags: [tag]});
-      status(Number.isFinite(count) ? `Saved (${count})` : 'Save failed');
+      status(Number.isFinite(count) ? `Saved · ${count} in your list` : 'Save failed');
+      syncSaved();
     }
     async function copy() {
       const url = sv.mapsUrl(view());
@@ -1963,6 +2070,7 @@ else globalThis.createMapStyle = createMapStyle;
       if (!action) return;
       if (!allowed()) { close(); return; }
       if (action === 'close' && doc.fullscreenElement === state.el) return; // the browser leaves fullscreen first
+      if (action === 'close' && menu(false)) { event.preventDefault(); event.stopPropagation(); return; }
       event.preventDefault();
       event.stopPropagation();
       act(action);
@@ -1975,13 +2083,15 @@ else globalThis.createMapStyle = createMapStyle;
       el.setAttribute('aria-label', 'Street View');
       el.tabIndex = -1;
       el.innerHTML = markup();
+      tips = root.MeridianTips?.attach(el) || null;
       const stop = e => e.stopPropagation();
       for (const type of ['click', 'dblclick', 'mousedown', 'pointerdown', 'wheel', 'contextmenu', 'touchstart', 'keydown']) {
         el.addEventListener(type, stop, {passive: type === 'wheel' || type === 'touchstart'});
       }
       el.addEventListener('click', e => {
         const t = e.target?.closest?.('[data-sv]');
-        if (!t || t.dataset.sv === 'date' || t.dataset.sv === 'maps') return;
+        if (!t || t.dataset.sv === 'maps') { menu(false); return; }
+        if (t.dataset.sv === 'date') return;
         act(t.dataset.sv === 'shot' && e.shiftKey ? 'shot-save' : t.dataset.sv);
       });
       el.addEventListener('change', e => {
@@ -2056,8 +2166,10 @@ else globalThis.createMapStyle = createMapStyle;
       return true;
     }
 
+    let tips = null;
     function close() {
       if (!state) return;
+      tips?.hide();
       const s = state;
       state = null;
       if (keyListener) win.removeEventListener('keydown', keyListener, true);
@@ -2475,7 +2587,7 @@ else globalThis.createMapStyle = createMapStyle;
       return {name, customCoordinates: list.map(e => ({lat: e.lat, lng: e.lng, heading: e.heading, pitch: e.pitch, zoom: e.zoom,
         panoId: e.panoId, countryCode: e.countryCode, extra: {tags: e.tags}}))};
     }
-    return {add, remove, clear, exportMap, get count() { return list.length; }, all: () => list.slice()};
+    return {add, remove, clear, exportMap, has: panoId => !!panoId && list.some(e => e.panoId === panoId), get count() { return list.length; }, all: () => list.slice()};
   }
 
   const api = {createSaved, clean, KEY, CAP};
@@ -2698,6 +2810,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       reliefOpacity: percent(s.reliefOpacity) ? s.reliefOpacity : 100,
       coverageZoom: COVERAGE_ZOOM.includes(s.coverageZoom) ? s.coverageZoom : 8,
       units: s.units === 'imperial' ? 'imperial' : 'metric',
+      coverageHintSeen: s.coverageHintSeen === true,
       recordPath: s.recordPath !== false,
       showPath: s.showPath !== false
     };
@@ -2744,6 +2857,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   const ruler = createRuler(C, attached, () => prefs, drawPanel);
   const allowed = () => C.layersAllowed(location.pathname, pageState());
   const panel = typeof globalThis.createPanel === "function" && SV ? globalThis.createPanel({allowed, sv: SV,
+    isSaved: panoId => !!saved?.has(panoId),
     save: location => { if (!saved || !allowed()) return null; const e = saved.add(location); for (const x of attached.values()) drawPanel(x); return e ? saved.count : null; },
     onChange: () => { for (const e of attached.values()) fit(e); }}) : null;
   // Saved locations and movement paths.
@@ -2864,12 +2978,21 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     const list = saved.all().slice(-5).reverse();
     const when = t => { try { return new Date(t).toLocaleDateString(undefined, {month: "short", day: "numeric"}); } catch { return ""; } };
     const name = code => { if (!code) return "Unknown country"; try { return new Intl.DisplayNames(["en"], {type: "region"}).of(code.toUpperCase()) || code; } catch { return code.toUpperCase(); } };
-    const rows = list.map(e => `<li><span>${esc(name(e.countryCode))} <i>${esc(e.tags.join(", "))} · ${esc(when(e.savedAt))}</i></span><button type="button" class="meridian-layers-x" data-saved="remove" data-id="${esc(e.id)}" title="Remove" aria-label="Remove ${esc(name(e.countryCode))}">×</button></li>`).join("");
+    const rows = list.map(e => `<li><span>${esc(name(e.countryCode))} <i>${esc(e.tags.join(", "))} · ${esc(when(e.savedAt))}</i></span><button type="button" class="meridian-layers-x" data-saved="remove" data-id="${esc(e.id)}" data-tip="Remove" aria-label="Remove ${esc(name(e.countryCode))}">×</button></li>`).join("");
     const actions = !saved.count ? "" : entry.confirmClear
       ? `<div class="meridian-layers-confirm">Clear ${saved.count} saved location${saved.count === 1 ? "" : "s"}? <button type="button" class="meridian-layers-act" data-saved="clear-yes">Yes, clear</button><button type="button" class="meridian-layers-act" data-saved="clear-no">No</button></div>`
       : `<div class="meridian-layers-actions"><button type="button" class="meridian-layers-act" data-saved="export">Export for Map Making App</button><button type="button" class="meridian-layers-act" data-saved="copy">Copy JSON</button><button type="button" class="meridian-layers-act" data-saved="clear">Clear all</button></div>`;
-    return `<div class="meridian-layers-saved"><b>Saved locations (${saved.count})</b>
-      ${saved.count ? `<ul>${rows}</ul>` : '<div class="meridian-layers-note">Open Street View from a pin or the map, then press the bookmark to save the view.</div>'}${actions}</div>`;
+    return popover("saved", `Saved locations (${saved.count})`, `<div class="meridian-layers-saved">
+      ${saved.count ? `<ul>${rows}</ul>${saved.count > 5 ? `<div class="meridian-layers-note">Latest 5 shown; export includes all.</div>` : ""}` : '<div class="meridian-layers-note">Open Street View from a pin or a blue line, then press the bookmark in its bar to save the view.</div>'}${actions}</div>`);
+  }
+  // Close the open popover and give focus back to its button.
+  function closePopover(entry) {
+    const key = entry.popover;
+    if (!key) return;
+    entry.popover = null;
+    entry.confirmClear = false;
+    drawPanel(entry);
+    entry.control.querySelector(`[data-toggle="${key}"]`)?.focus({preventScroll: true});
   }
   function onSaved(entry, t) {
     const action = t.dataset.saved;
@@ -2918,6 +3041,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       if (serial !== entry.clickSerial || !allowed() || !attached.has(map)) return;
       if (!pano) { note(entry, "No Street View near that spot"); return; }
       panel.open(map, pano, {lat, lng, label: "Street View", what: "where you clicked"});
+      if (!prefs.coverageHintSeen) { prefs.coverageHintSeen = true; savePrefs(); drawPanel(entry); }
     });
   }
   function note(entry, text) {
@@ -2932,7 +3056,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   const CSS = `
 .meridian-layers{position:relative;margin:10px;z-index:1;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .meridian-layers.meridian-free{position:absolute;top:0;left:0;margin:0;z-index:9999}
-.meridian-layers *{box-sizing:border-box}
+.meridian-layers *{box-sizing:border-box;text-transform:none;letter-spacing:normal}
 .meridian-layers-row{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
 .meridian-layers-tg{position:relative;width:34px;height:34px;padding:6px;border:0;border-radius:9px;background:transparent;color:#e6e7ee;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none}
 .meridian-layers-tg:hover{background:rgba(255,255,255,.09);color:#ffcf4a}
@@ -2946,6 +3070,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
 .meridian-layers-info{width:268px;max-width:100%;margin-top:6px;padding:10px 12px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
 .meridian-layers-info:empty{display:none}
 .meridian-layers-info>div+div{margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.1)}
+.meridian-layers-info>div+.meridian-layers-pop{margin-top:10px}
 .meridian-layers-info b{font-weight:650;font-size:12px}
 .meridian-layers-legend{height:10px;border-radius:5px;margin:8px 0 4px;box-shadow:inset 0 0 0 1px #ffffff38}
 .meridian-layers-scale{display:flex;justify-content:space-between;font-size:11px;color:#c9ccd8}
@@ -2964,20 +3089,48 @@ function createRuler(C, attached, getPrefs, drawPanel) {
 .meridian-layers-x:hover{background:rgba(255,255,255,.1);color:#ffcf4a}
 .meridian-layers-actions,.meridian-layers-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
 .meridian-layers-actions .meridian-layers-act,.meridian-layers-confirm .meridian-layers-act{margin:0}
+.meridian-layers-wide{width:44px;gap:1px}
+.meridian-layers-caret{width:9px!important;height:9px!important;opacity:.7}
+.meridian-layers-ext::before{content:"";position:absolute;right:4px;top:4px;width:5px;height:5px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;opacity:.75}
+.meridian-layers-info>.meridian-layers-pop{margin:0 -4px;padding:8px 4px 2px;border-top:0;border-radius:9px;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.meridian-layers-pophead{display:flex;align-items:center;justify-content:space-between;margin:0 2px 6px 6px}
+.meridian-layers-pophead b{font-size:13px}
+.meridian-layers-pop section{padding:6px 6px 2px}
+.meridian-layers-pop section+section{border-top:1px solid rgba(255,255,255,.08)}
+.meridian-layers-pop h4{margin:0 0 4px;font:700 10px/1.2 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9ea2b3}
+.meridian-layers-row2{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0;cursor:pointer}
+.meridian-layers-row2>span{display:flex;flex-direction:column;gap:1px;min-width:0}
+.meridian-layers-row2 small{font:500 10.5px/1.3 system-ui,-apple-system,sans-serif;color:#9ea2b3;text-transform:none;letter-spacing:0}
+.meridian-layers-row2 select{flex:none;padding:4px 6px;background:#252a3a;color:#f2f2f6;border:1px solid rgba(255,255,255,.14);border-radius:7px;font:12px system-ui,sans-serif}
+.meridian-layers-pop .meridian-layers-row2{padding:0 6px}
+.meridian-layers-pop section .meridian-layers-row2{padding:0}
+.meridian-layers-switch{appearance:none;-webkit-appearance:none;flex:none;position:relative;width:30px;height:18px;margin:0;border-radius:9px;background:#3a3f52;cursor:pointer;transition:background .15s}
+.meridian-layers-switch::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#f2f2f6;transition:transform .15s}
+.meridian-layers-switch:checked{background:#ffcf4a}
+.meridian-layers-switch:checked::after{transform:translateX(12px);background:#12151f}
+.meridian-layers-switch:disabled{opacity:.4;cursor:default}
+.meridian-layers-choices{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:0 6px 6px}
+.meridian-layers-choice{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 4px 6px;border:0;border-radius:8px;background:rgba(255,255,255,.06);color:#e6e7ee;font:600 11px system-ui,sans-serif;cursor:pointer}
+.meridian-layers-choice svg{width:20px;height:20px}
+.meridian-layers-choice:hover{background:rgba(255,255,255,.12)}
+.meridian-layers-choice[aria-checked=true]{background:#ffcf4a;color:#12151f}
+.meridian-layers-chips{display:flex;flex-wrap:wrap;gap:4px}
+.meridian-layers-chip{cursor:pointer}
+.meridian-layers-chip input{position:absolute;opacity:0;pointer-events:none}
+.meridian-layers-chip span{display:inline-block;padding:4px 9px;border-radius:12px;background:rgba(255,255,255,.06);color:#9ea2b3;font-size:11px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.meridian-layers-chip input:checked+span{background:rgba(255,207,74,.16);color:#ffcf4a;box-shadow:inset 0 0 0 1px rgba(255,207,74,.45)}
+.meridian-layers-chip input:focus-visible+span{outline:2px solid #ffcf4a;outline-offset:1px}
+.meridian-layers-chip input:disabled+span{opacity:.4}
+.meridian-layers-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 6px 4px;border-top:1px solid rgba(255,255,255,.08)}
+.meridian-layers-foot .meridian-layers-act{margin:0}
+.meridian-layers-foot .meridian-layers-note{margin:0}
+.meridian-layers-saved{padding:0 6px 4px}
 .meridian-layers-err{color:#ffb5a8;font-size:12px}
 .meridian-layers :focus-visible{outline:2px solid #ffcf4a;outline-offset:1px}
 .meridian-layers-rounds{display:flex;gap:4px;flex-wrap:wrap}
 .meridian-layers-rounds button{min-width:30px;height:28px;padding:0 8px;border:0;border-radius:8px;background:rgba(255,255,255,.07);color:#f2f2f6;font:650 12px system-ui,sans-serif;cursor:pointer}
 .meridian-layers-rounds button:hover{background:rgba(255,255,255,.14);color:#ffcf4a}
 .meridian-layers-rounds button[aria-pressed=true]{background:#ffcf4a;color:#12151f}
-.meridian-layers-settings label{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:8px 0}
-.meridian-layers-settings select{min-width:108px;padding:4px 6px;background:#252a3a;color:#f2f2f6;border:1px solid rgba(255,255,255,.14);border-radius:7px;font:12px system-ui,sans-serif}
-.meridian-layers-settings select:disabled,.meridian-layers-settings input:disabled{opacity:.45}
-.meridian-layers-settings .meridian-layers-act{margin:2px 0;padding:5px 10px}
-.meridian-layers-features{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:6px 0 4px;gap:4px}
-.meridian-layers-features label,.meridian-layers-settings label.meridian-layers-check{margin:0;padding:6px 7px;cursor:pointer;justify-content:flex-start;background:rgba(255,255,255,.05);border-radius:7px;flex-wrap:nowrap}
-.meridian-layers-settings label.meridian-layers-check{margin:8px 0}
-.meridian-layers-settings input{accent-color:#ffcf4a;margin:0;width:14px;height:14px;flex:none}
 @media (pointer:coarse){.meridian-layers-tg{width:40px;height:40px}}
 `;
 
@@ -3000,18 +3153,28 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     settings: svg('<path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>'),
     ruler: svg('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l1.5 1.5M13 7l2 2"/>'),
     path: svg('<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h6.5a3.5 3.5 0 0 0 0-7h-3a3.5 3.5 0 0 1 0-7H17" stroke-dasharray="2.5 2.5"/>'),
-    saved: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/>')
+    saved: svg('<path d="M3 6h10M3 12h10M3 18h7"/><path d="M16 4h5v16l-2.5-2-2.5 2Z"/>'),
+    caret: '<svg class="meridian-layers-caret" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
   const TYPE_LABEL = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
   const styleLabel = type => (mapStyle?.label?.(type)) || TYPE_LABEL[type];
 
-  function button(key, label, on, extra = "") {
-    return `<button type="button" class="meridian-layers-tg${on ? " on" : ""}" data-toggle="${key}" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${ICONS[key]}</button>`;
+  // tip: the fast tooltip (name · state · hint); label: for screen readers.
+  function button(key, tip, on, extra = "", label = tip) {
+    return `<button type="button" class="meridian-layers-tg${on ? " on" : ""}" data-toggle="${key}" data-tip="${esc(tip)}" aria-label="${esc(label)}"${extra}>${ICONS[key]}</button>`;
   }
-  function styleButton() {
-    const next = P.nextMapType(prefs.mapType);
-    const label = `Map style: ${styleLabel(prefs.mapType)}. Switch to ${styleLabel(next)}`;
-    return `<button type="button" class="meridian-layers-tg" data-toggle="style" title="${esc(label)}" aria-label="${esc(label)}">${ICONS[next]}</button>`;
+  // Shows the style you are on; opens a menu to pick another.
+  function styleButton(entry) {
+    const open = entry.popover === "style";
+    return `<button type="button" class="meridian-layers-tg meridian-layers-wide${open ? " on" : ""}" data-toggle="style" data-tip="Map style · ${esc(styleLabel(prefs.mapType))}"
+      aria-label="Map style: ${esc(styleLabel(prefs.mapType))}" aria-haspopup="true" aria-expanded="${open}">${ICONS[prefs.mapType]}${ICONS.caret}</button>`;
+  }
+  const popover = (key, title, body) => `<div class="meridian-layers-pop" role="group" aria-label="${esc(title)}" data-pop="${key}">
+    <div class="meridian-layers-pophead"><b>${esc(title)}</b><button type="button" class="meridian-layers-x" data-close aria-label="Close ${esc(title)}">×</button></div>${body}</div>`;
+  function stylePanel() {
+    const choices = P.MAP_TYPES.map(type => `<button type="button" role="radio" class="meridian-layers-choice" data-maptype="${type}" aria-checked="${prefs.mapType === type}">${ICONS[type]}<span>${esc(styleLabel(type))}</span></button>`).join("");
+    return popover("style", "Map style", `<div class="meridian-layers-choices" role="radiogroup" aria-label="Map style">${choices}</div>
+      <label class="meridian-layers-row2"><span>Ruggedness overlay<small>Highlights slopes; flat ground stays clear.</small></span><input type="checkbox" class="meridian-layers-switch" data-rugged${prefs.rugged ? " checked" : ""}></label>`);
   }
 
   // The answer country: the chosen round on a summary, else current or last.
@@ -3024,30 +3187,27 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     if (!prefs.enabled.plonkit) return "";
     const country = answerCountry(entry);
     const link = country && C.plonkitLink(country);
-    if (!link) return `<span class="meridian-layers-tg idle" role="link" title="Plonkit needs a confirmed answer country" aria-label="Plonkit unavailable without an answer country" aria-disabled="true">${ICONS.plonkit}</span>`;
+    if (!link) return `<span class="meridian-layers-tg idle" role="link" tabindex="0" data-tip="Plonkit · answer country unknown" aria-label="Plonkit unavailable without an answer country" aria-disabled="true">${ICONS.plonkit}</span>`;
     let name = country.toUpperCase();
     try { name = new Intl.DisplayNames(["en"], {type: "region"}).of(name) || name; } catch {}
     const title = link.guide ? `Plonkit guide: ${name}` : `Plonkit has no guide for ${name}: opens the guide list`;
-    return `<a class="meridian-layers-tg" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${ICONS.plonkit}</a>`;
+    return `<a class="meridian-layers-tg meridian-layers-ext" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer" data-tip="${esc(title)} (new tab)" aria-label="${esc(title)} (opens a new tab)">${ICONS.plonkit}</a>`;
   }
 
+  // One pattern per row: label (with optional help) left, control right.
+  const row = (label, control, help = "") => `<label class="meridian-layers-row2"><span>${label}${help ? `<small>${help}</small>` : ""}</span>${control}</label>`;
   function settingsPanel() {
-    const has = {style: !!mapStyle, coverage: !!mapStyle, peek: !!peeks, history: !!historyNear};
-    return `<div class="meridian-layers-settings" role="group" aria-label="Map tools settings">
-      <b>Show tools</b>
-      <div class="meridian-layers-features">${Object.entries(TOOLS).map(([key, label]) =>
-        `<label><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}>${label}</label>`).join("")}</div>
-      <label>Ruler units <select data-units${prefs.enabled.ruler ? "" : " disabled"}>
-        <option value="metric"${prefs.units === "metric" ? " selected" : ""}>Metres / km</option>
-        <option value="imperial"${prefs.units === "imperial" ? " selected" : ""}>Feet / miles</option>
-      </select></label>
-      <label>Coverage shows from <select data-coverage-zoom${prefs.enabled.coverage ? "" : " disabled"}>${[[0, "Any zoom"], [6, "Country zoom"], [8, "Region zoom (default)"], [11, "City zoom"]].map(([v, text]) =>
-        `<option value="${v}"${prefs.coverageZoom === v ? " selected" : ""}>${text}</option>`).join("")}</select></label>
-      <label class="meridian-layers-check"><input type="checkbox" data-record-path${prefs.recordPath ? " checked" : ""}${prefs.enabled.path && paths ? "" : " disabled"}>Record my movement (stays in this browser)</label>
-      <label class="meridian-layers-check"><input type="checkbox" data-rugged${prefs.rugged ? " checked" : ""}${styleOn() ? "" : " disabled"}>Ruggedness overlay</label>
-      <button type="button" class="meridian-layers-act" data-reset>Reset settings</button>
-      <div class="meridian-layers-note" role="status">${temporary ? "Storage unavailable. Changes last until reload." : "Preferences stay in this browser."}</div>
-    </div>`;
+    const has = {style: !!mapStyle, coverage: !!mapStyle, peek: !!peeks, history: !!historyNear, path: !!paths, saved: !!saved};
+    const select = (attr, on, options, value) => `<select ${attr}${on ? "" : " disabled"}>${options.map(([v, text]) =>
+      `<option value="${v}"${value === v ? " selected" : ""}>${text}</option>`).join("")}</select>`;
+    return popover("settings", "Settings", `
+      <section><h4>Coverage</h4>${row("Show from", select("data-coverage-zoom", prefs.enabled.coverage, [[0, "Any zoom"], [6, "Country"], [8, "Region"], [11, "City"]], prefs.coverageZoom), "Hidden when zoomed out further.")}</section>
+      <section><h4>Ruler</h4>${row("Units", select("data-units", prefs.enabled.ruler, [["metric", "Metres / km"], ["imperial", "Feet / miles"]], prefs.units))}</section>
+      <section><h4>Movement path</h4>${row("Record during rounds", `<input type="checkbox" class="meridian-layers-switch" data-record-path${prefs.recordPath ? " checked" : ""}${prefs.enabled.path && paths ? "" : " disabled"}>`, "Kept in this browser tab only.")}</section>
+      <section><h4>Toolbar buttons</h4><div class="meridian-layers-chips">${Object.entries(TOOLS).map(([key, label]) =>
+        `<label class="meridian-layers-chip"><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}><span>${label}</span></label>`).join("")}</div></section>
+      <div class="meridian-layers-foot"><button type="button" class="meridian-layers-act" data-reset>Reset all</button>
+      <span class="meridian-layers-note" role="status">${temporary ? "Storage unavailable: changes last until reload." : "Saved in this browser."}</span></div>`);
   }
   const coverageReady = () => !!mapStyle && prefs.enabled.coverage;
 
@@ -3069,25 +3229,29 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
     else if (coverageOn() && entry.style?.coverageHidden) info.push('<div class="meridian-layers-note">Coverage shows once you zoom in.</div>');
-    else if (coverageOn() && panel) info.push('<div class="meridian-layers-note">Click the blue lines for Street View.</div>');
+    else if (coverageOn() && panel && !prefs.coverageHintSeen) info.push('<div class="meridian-layers-note">Click a blue line for Street View there.</div>');
     if (entry.note) info.push(`<div class="meridian-layers-note" role="status">${esc(entry.note)}</div>`);
-    if (entry.savedOpen && saved && prefs.enabled.saved) info.push(savedPanel(entry));
-    if (entry.settings) info.push(settingsPanel());
+    // One popover at a time, under the strip.
+    if (entry.popover === "style" && styleOn()) info.push(stylePanel());
+    else if (entry.popover === "saved" && saved && prefs.enabled.saved) info.push(savedPanel(entry));
+    else if (entry.popover === "settings") info.push(settingsPanel());
     // Restore the same control after redraw, including asynchronous changes.
     const active = document.activeElement;
     const focus = active && el.contains(active) ? active : null;
-    const tools = [
-      styleOn() ? styleButton() : "",
-      mapStyle && prefs.enabled.coverage ? button("coverage", coverageOn() ? "Hide Street View coverage" : "Show Street View coverage", coverageOn(), ` aria-pressed="${coverageOn()}"`) : "",
-      prefs.enabled.ruler ? button("ruler", "Ruler: click to measure, double-click ends a line", ruler.active, ` aria-pressed="${ruler.active}"`) : "",
-      roundPaths(entry).length ? button("path", prefs.showPath ? "Hide movement path" : "Show movement path", prefs.showPath, ` aria-pressed="${prefs.showPath}"`) : "",
-      saved && prefs.enabled.saved ? button("saved", `Saved locations (${saved.count})`, !!entry.savedOpen, ` aria-expanded="${!!entry.savedOpen}" data-count="${saved.count > 999 ? "999+" : saved.count || ""}"`) : "",
-      plonkitButton(entry)
-    ].join("");
-    el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
-      button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
+    const pop = entry.popover;
+    const groups = [
+      [styleOn() ? styleButton(entry) : ""],
+      [mapStyle && prefs.enabled.coverage ? button("coverage", `Street View coverage · ${coverageOn() ? "on" : "off"}`, coverageOn(), ` aria-pressed="${coverageOn()}"`, "Street View coverage") : "",
+        prefs.enabled.ruler ? button("ruler", ruler.active ? "Ruler · on: click to measure, double-click ends a line" : "Ruler · off", ruler.active, ` aria-pressed="${ruler.active}"`, "Ruler") : "",
+        roundPaths(entry).length ? button("path", `Movement path · ${prefs.showPath ? "shown" : "hidden"}`, prefs.showPath, ` aria-pressed="${prefs.showPath}"`, "Movement path") : ""],
+      [saved && prefs.enabled.saved ? button("saved", `Saved locations · ${saved.count}`, pop === "saved", ` aria-haspopup="true" aria-expanded="${pop === "saved"}" data-count="${saved.count > 999 ? "999+" : saved.count || ""}"`, `Saved locations (${saved.count})`) : "",
+        plonkitButton(entry)],
+      [button("settings", "Settings", pop === "settings", ` aria-haspopup="true" aria-expanded="${pop === "settings"}"`)]
+    ].map(g => g.join("")).filter(Boolean);
+    entry.tips?.hide();
+    el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${groups.join('<span class="meridian-layers-sep" aria-hidden="true"></span>')}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path", "data-maptype", "data-close"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -3149,7 +3313,8 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     const st = entry.control.style;
     // A stacked Street View panel takes the bottom of the map: stay above it.
     const div = entry.map.getDiv?.();
-    const sv = div?.querySelector?.(".meridian-sv[data-layout=bottom]");
+    // The panel lives on <body> (above GeoGuessr's overlays), not in the map.
+    const sv = panel?.map === entry.map ? document.querySelector(".meridian-sv[data-layout=bottom]") : null;
     const bottom = sv ? sv.getBoundingClientRect().top - div.getBoundingClientRect().top : b.height;
     const w = `${Math.max(120, b.width - b.left - 10)}px`, h = `${Math.max(80, bottom - b.top - 10)}px`;
     if (st.maxWidth !== w) st.maxWidth = w;
@@ -3159,8 +3324,16 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   // ---------- events ----------
   function onControl(entry, event) {
     if (!allowed()) { event.preventDefault(); return; }
-    const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round],[data-saved]");
+    const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round],[data-saved],[data-maptype],[data-close]");
     if (!t) return;
+    if (t.matches("[data-close]")) { closePopover(entry); return; }
+    if (t.matches("[data-maptype]")) {
+      if (!styleOn() || !P.MAP_TYPES.includes(t.dataset.maptype)) return;
+      prefs.mapType = t.dataset.maptype;
+      savePrefs();
+      refreshAll("style");
+      return;
+    }
     if (t.matches("[data-saved]")) { if (saved) onSaved(entry, t); return; }
     if (t.matches("[data-reset]")) {
       prefs = P.preferences();
@@ -3180,21 +3353,16 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       return;
     }
     const key = t.dataset.toggle;
-    if (key === "settings") {
-      entry.settings = !entry.settings;
+    if (key === "settings" || key === "saved" || key === "style") {
+      if (key !== "settings" && !prefs.enabled[key]) return;
+      entry.popover = entry.popover === key ? null : key;
+      entry.confirmClear = false;
       drawPanel(entry);
       return;
     }
     if (!prefs.enabled[key]) return;
-    if (key === "saved") { entry.savedOpen = !entry.savedOpen; entry.confirmClear = false; drawPanel(entry); return; }
     if (key === "path") { prefs.showPath = !prefs.showPath; savePrefs(); refreshAll("path"); return; }
     if (key === "ruler") { ruler.set(!ruler.active); syncToolFlag(); return; }
-    if (key === "style") {
-      prefs.mapType = P.nextMapType(prefs.mapType);
-      savePrefs();
-      refreshAll("style");
-      return;
-    }
     if (key === "coverage") {
       prefs.coverage = !prefs.coverage;
       savePrefs();
@@ -3276,7 +3444,8 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     const control = document.createElement("div");
     control.className = "meridian-layers";
     const entry = {map, control, listeners: [], lines: [], current: null, clickSerial: 0, note: "", focusRound: null,
-      cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false};
+      cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false, popover: null};
+    entry.tips = globalThis.MeridianTips?.attach(control) || null;
     for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "wheel", "contextmenu", "touchstart"]) {
       control.addEventListener(type, e => e.stopPropagation(), {passive: type === "wheel" || type === "touchstart"});
     }
@@ -3284,11 +3453,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     // Keys typed in the toolbar never reach GeoGuessr's own shortcuts.
     control.addEventListener("keydown", event => {
       event.stopPropagation();
-      if (event.key === "Escape" && entry.settings && allowed() && !panel?.isOpen()) {
-        entry.settings = false;
-        drawPanel(entry);
-        control.querySelector('[data-toggle="settings"]').focus();
-      }
+      if (event.key === "Escape" && entry.popover && allowed() && !panel?.isOpen()) closePopover(entry);
     });
     control.addEventListener("change", ({target}) => onChange(target));
     control.addEventListener("input", ({target}) => { if (target.type === "range" && allowed()) setStrength(target, false); });
@@ -3320,6 +3485,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       map.setOptions({draggableCursor: entry.cursor, disableDoubleClickZoom: entry.dblZoom});
     } catch {}
     clearTimeout(entry.noteTimer);
+    entry.tips?.hide();
     if (entry.slotted) { try { unslot(map, entry.control); } catch {} }
     entry.control.remove();
     if (!attached.size) { terrain?.stop(); syncToolFlag(); }

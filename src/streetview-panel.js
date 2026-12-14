@@ -38,9 +38,11 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
-    save: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/>'),
+    save: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/><path d="M12 7.5v6M9 10.5h6"/>'),
+    saved: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z" fill="currentColor"/>'),
     shot: svg('<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>'),
-    north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
+    north: svg('<circle cx="12" cy="12" r="9.5"/><path d="M9.5 16V8.5l5 7.5V8.5"/>'),
+    more: svg('<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="19" cy="12" r="1.2" fill="currentColor"/>'),
     start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
     maps: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
     copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
@@ -67,6 +69,13 @@
 .meridian-sv-btn:hover{background:rgba(255,255,255,.14);color:#ffcf4a}
 .meridian-sv-btn:disabled{opacity:.4;cursor:default;color:#f2f2f6;background:rgba(255,255,255,.07)}
 .meridian-sv-btn svg{width:16px;height:16px}
+.meridian-sv-btn.on{background:#ffcf4a;color:#12151f}
+.meridian-sv-more{position:relative;display:inline-flex}
+.meridian-sv-menu{position:absolute;right:0;top:34px;z-index:3;display:grid;min-width:200px;padding:4px;border-radius:10px;background:#1b1f2c;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 8px 24px rgba(0,0,0,.45)}
+.meridian-sv-menu[hidden]{display:none}
+.meridian-sv-menu>*{display:flex;align-items:center;gap:8px;padding:7px 9px;border:0;border-radius:7px;background:transparent;color:#f2f2f6;font:600 12px system-ui,sans-serif;text-decoration:none;cursor:pointer;text-align:left}
+.meridian-sv-menu>*:hover,.meridian-sv-menu>*:focus-visible{background:rgba(255,255,255,.09);color:#ffcf4a}
+.meridian-sv-menu svg{width:16px;height:16px;flex:none}
 .meridian-sv-sep{width:1px;height:18px;background:rgba(255,255,255,.12);margin:0 2px}
 .meridian-sv[data-layout=bottom] .meridian-sv-bar{padding:10px 8px 6px;gap:4px 8px}
 .meridian-sv[data-layout=bottom] .meridian-sv-btn,.meridian-sv[data-layout=bottom] select{height:28px;min-width:28px;padding:0 5px}
@@ -115,19 +124,26 @@
       return `<div class="meridian-sv-bar">
   <div class="meridian-sv-title"><b data-sv-text="title"></b><div class="meridian-sv-sub" data-sv-text="sub"></div></div>
   <div class="meridian-sv-tools" role="toolbar" aria-label="Street View controls">
-    <select data-sv="date" aria-label="Coverage date" title="Coverage date"></select>
-    <button type="button" class="meridian-sv-btn" data-sv="back" title="Back 100 m (4)" aria-label="Back 100 metres" aria-keyshortcuts="4">−100<span class="meridian-sv-unit">&nbsp;m</span></button>
-    <button type="button" class="meridian-sv-btn" data-sv="forward" title="Forward 100 m (3)" aria-label="Forward 100 metres" aria-keyshortcuts="3">+100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <select data-sv="date" aria-label="Coverage date" data-tip="Coverage date at this spot"></select>
     <span class="meridian-sv-sep" aria-hidden="true"></span>
-    <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
-    <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
-    <button type="button" class="meridian-sv-btn" data-sv="save" title="Save this view to your locations" aria-label="Save this view">${ICONS.save}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="shot" title="Copy screenshot (Shift-click saves it)" aria-label="Copy screenshot">${ICONS.shot}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="back" data-tip="Back 100 m · 4" aria-label="Back 100 metres" aria-keyshortcuts="4">−100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <button type="button" class="meridian-sv-btn" data-sv="forward" data-tip="Forward 100 m · 3" aria-label="Forward 100 metres" aria-keyshortcuts="3">+100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <span class="meridian-sv-sep" aria-hidden="true"></span>
+    <button type="button" class="meridian-sv-btn" data-sv="north" data-tip="Face north · N" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="start" data-tip="Back to where you started" aria-label="Back to start">${ICONS.start}</button>
+    <span class="meridian-sv-sep" aria-hidden="true"></span>
+    <button type="button" class="meridian-sv-btn" data-sv="save" data-tip="Save this view" aria-label="Save this view" aria-pressed="false">${ICONS.save}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
+    <span class="meridian-sv-more">
+      <button type="button" class="meridian-sv-btn" data-sv="more" data-tip="More" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${ICONS.more}</button>
+      <span class="meridian-sv-menu" role="menu" hidden>
+        <a role="menuitem" data-sv="maps" target="_blank" rel="noopener noreferrer">${ICONS.maps}<span>Open in Google Maps</span></a>
+        <button type="button" role="menuitem" data-sv="copy">${ICONS.copy}<span>Copy Google Maps link</span></button>
+      </span>
+    </span>
+    <button type="button" class="meridian-sv-btn" data-sv="full" data-tip="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
   </div>
-  <button type="button" class="meridian-sv-btn meridian-sv-close" data-sv="close" title="Close (Esc)" aria-label="Close Street View" aria-keyshortcuts="Escape">${ICONS.close}</button>
+  <button type="button" class="meridian-sv-btn meridian-sv-close" data-sv="close" data-tip="Close · Esc" aria-label="Close Street View" aria-keyshortcuts="Escape">${ICONS.close}</button>
   <div class="meridian-sv-hist" data-sv-text="history"></div>
 </div>
 <div class="meridian-sv-view"></div>
@@ -248,6 +264,7 @@
       if (!state) return;
       const id = state.pano.getPano?.();
       syncLink();
+      syncSaved();
       syncMarker();
       const here = pos();
       const o = state.origin;
@@ -295,10 +312,32 @@
         status(sign > 0 ? 'No Street View ahead' : 'No Street View behind');
       } finally { stepping = false; }
     }
+    function menu(open) {
+      const m = q('.meridian-sv-menu'), b = q('[data-sv="more"]');
+      if (!m || !b) return false;
+      const was = m.hidden === false;
+      m.hidden = !open;
+      b.setAttribute('aria-expanded', String(!!open));
+      if (open) m.querySelector('[role="menuitem"]')?.focus();
+      else if (was && m.contains(doc.activeElement)) b.focus();
+      return was;
+    }
+    // The save button shows whether this panorama is already saved.
+    function syncSaved() {
+      const b = q('[data-sv="save"]');
+      if (!b) return;
+      const on = !!opts.isSaved?.(state?.pano?.getPano?.());
+      b.classList?.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.innerHTML = on ? ICONS.saved : ICONS.save;
+      if (b.dataset) b.dataset.tip = on ? 'Saved · press again to update the view' : 'Save this view';
+    }
     function act(action) {
       if (!state) return;
       if (!allowed()) { close(); return; }
-      if (action === 'close') close();
+      if (action !== 'more') menu(false);
+      if (action === 'more') menu(q('.meridian-sv-menu')?.hidden);
+      else if (action === 'close') close();
       else if (action === 'forward') step(1);
       else if (action === 'back') step(-1);
       else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
@@ -315,7 +354,8 @@
       const origin = state.origin || {};
       const tag = origin.what === 'the answer' ? 'answer' : origin.what === 'your guess' ? 'guess' : 'explored';
       const count = opts.save({...view(), countryCode: origin.country || null, tags: [tag]});
-      status(Number.isFinite(count) ? `Saved (${count})` : 'Save failed');
+      status(Number.isFinite(count) ? `Saved · ${count} in your list` : 'Save failed');
+      syncSaved();
     }
     async function copy() {
       const url = sv.mapsUrl(view());
@@ -364,6 +404,7 @@
       if (!action) return;
       if (!allowed()) { close(); return; }
       if (action === 'close' && doc.fullscreenElement === state.el) return; // the browser leaves fullscreen first
+      if (action === 'close' && menu(false)) { event.preventDefault(); event.stopPropagation(); return; }
       event.preventDefault();
       event.stopPropagation();
       act(action);
@@ -376,13 +417,15 @@
       el.setAttribute('aria-label', 'Street View');
       el.tabIndex = -1;
       el.innerHTML = markup();
+      tips = root.MeridianTips?.attach(el) || null;
       const stop = e => e.stopPropagation();
       for (const type of ['click', 'dblclick', 'mousedown', 'pointerdown', 'wheel', 'contextmenu', 'touchstart', 'keydown']) {
         el.addEventListener(type, stop, {passive: type === 'wheel' || type === 'touchstart'});
       }
       el.addEventListener('click', e => {
         const t = e.target?.closest?.('[data-sv]');
-        if (!t || t.dataset.sv === 'date' || t.dataset.sv === 'maps') return;
+        if (!t || t.dataset.sv === 'maps') { menu(false); return; }
+        if (t.dataset.sv === 'date') return;
         act(t.dataset.sv === 'shot' && e.shiftKey ? 'shot-save' : t.dataset.sv);
       });
       el.addEventListener('change', e => {
@@ -457,8 +500,10 @@
       return true;
     }
 
+    let tips = null;
     function close() {
       if (!state) return;
+      tips?.hide();
       const s = state;
       state = null;
       if (keyListener) win.removeEventListener('keydown', keyListener, true);

@@ -4,7 +4,7 @@ const {version} = require('../package.json');
 
 const inputs = [
   'packages/terrain/index.js',
-  'src/map-layers-core.js', 'src/round-data.js', 'src/camera-probe.js', 'src/results.js', 'src/history-near.js',
+  'src/map-layers-core.js', 'src/tips.js', 'src/round-data.js', 'src/camera-probe.js', 'src/results.js', 'src/history-near.js',
   'src/terrain.js', 'src/overlays.js', 'src/map-style.js',
   'src/sv.js', 'src/streetview-panel.js', 'src/pin-peek.js', 'src/round-focus.js', 'src/saved.js', 'src/path.js',
   'src/ruler.js', 'src/map-layers.js'

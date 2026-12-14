@@ -527,21 +527,47 @@ async function check() {
   await until(() => find('a[href="https://www.plonkit.net/australia"]'), 'answer guide missing');
   // 1.x prefs: elevation became Google terrain, units stayed imperial.
   expect(map.getMapTypeId() === 'terrain', 'elevation did not migrate to terrain: ' + map.getMapTypeId());
-  const styleTitle = () => find('[data-toggle="style"]').title;
-  expect(/Terrain\. Switch to Road/.test(styleTitle()), 'style title: ' + styleTitle());
+  // The style button shows the style you are on and opens a menu.
+  const styleBtn = () => find('[data-toggle="style"]');
+  expect(styleBtn().getAttribute('aria-label') === 'Map style: Terrain' && styleBtn().dataset.tip === 'Map style · Terrain', 'style button: ' + styleBtn().getAttribute('aria-label'));
   toggle('style');
-  expect(map.getMapTypeId() === 'roadmap' && /Switch to Satellite/.test(styleTitle()), 'road');
+  expect(find('[data-pop="style"]') && find('[data-maptype="terrain"]').getAttribute('aria-checked') === 'true', 'style menu');
+  find('[data-maptype="road"]').click();
+  expect(map.getMapTypeId() === 'roadmap' && find('[data-maptype="road"]').getAttribute('aria-checked') === 'true' && styleBtn().getAttribute('aria-label') === 'Map style: Road', 'road');
+  find('[data-maptype="satellite"]').click();
+  expect(map.getMapTypeId() === 'hybrid', 'satellite');
+  // One popover at a time; its close button hands focus back.
+  toggle('settings');
+  expect(!find('[data-pop="style"]') && find('[data-pop="settings"]'), 'one popover at a time');
   toggle('style');
-  expect(map.getMapTypeId() === 'hybrid' && /Switch to Terrain/.test(styleTitle()), 'satellite');
-  toggle('style');
+  find('[data-maptype="terrain"]').click();
   expect(map.getMapTypeId() === 'terrain', 'terrain again');
+  find('[data-close]').click();
+  expect(!find('[data-pop]') && document.activeElement === styleBtn(), 'close did not return focus');
+  // Fast tooltips name the button and its state.
+  styleBtn().dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+  await until(() => find('.meridian-tip')?.textContent === 'Map style · Terrain', 'style tooltip');
+  styleBtn().dispatchEvent(new MouseEvent('mouseout', {bubbles: true, relatedTarget: document.body}));
+  expect(!find('.meridian-tip'), 'tooltip stayed');
 
   // Coverage, then a map click opens the nearest Street View.
   toggle('coverage');
   expect(find('#coverage.on') && find('[data-toggle="coverage"]').getAttribute('aria-pressed') === 'true', 'coverage layer');
   expect(document.documentElement.dataset.meridianTool === 'coverage', 'coverage flag');
+  expect(/Click a blue line/.test(toolbar().textContent), 'first-use hint missing');
   click(600, 279);
   await until(() => svPanel(), 'click on coverage did not open Street View');
+  expect(!/Click a blue line/.test(toolbar().textContent), 'hint still shown after first use');
+  // A popover never slides under a panel docked at the bottom.
+  toggle('settings');
+  await sleep(30);
+  if (svPanel().dataset.layout === 'bottom') expect(toolbar().getBoundingClientRect().bottom <= svPanel().getBoundingClientRect().top + 1, 'settings run under the Street View panel');
+  toggle('settings');
+  // Less used actions sit behind More; Escape closes that menu first.
+  find('[data-sv="more"]').click();
+  expect(!find('.meridian-sv-menu').hidden && /Open in Google Maps/.test(find('.meridian-sv-menu').textContent), 'more menu');
+  key('Escape');
+  expect(svPanel() && find('.meridian-sv-menu').hidden, 'Escape should close the menu, not the panel');
   inside(svPanel(), map.getDiv(), 'panel outside the map');
   expect(!overlaps(svPanel(), bar), 'panel covers GeoGuessr\'s result bar');
   expect(!overlaps(svPanel(), toolbar().querySelector('.meridian-layers-row')), 'panel covers the toolbar');
@@ -614,7 +640,8 @@ async function check() {
   expect(pathLines().length === 1, 'movement path did not come back');
   // Save the answer view, see it in the list, remove it.
   find('[data-sv="save"]').click();
-  expect(/Saved \(1\)/.test(svPanel().textContent) && find('[data-toggle="saved"]').dataset.count === '1', 'save from the panel');
+  expect(find('[data-sv="save"]').getAttribute('aria-pressed') === 'true', 'save button does not show the saved state');
+  expect(/Saved · 1 in your list/.test(svPanel().textContent) && find('[data-toggle="saved"]').dataset.count === '1', 'save from the panel');
   toggle('saved');
   expect(all('.meridian-layers-saved li').length === 1 && /Australia/.test(find('.meridian-layers-saved').textContent) && /answer/.test(find('.meridian-layers-saved').textContent), 'saved list');
   find('[data-saved="clear"]').click();
@@ -670,10 +697,13 @@ async function check() {
   expect(find('#coverage.on'), 'coverage hidden with "Any zoom"');
   select('[data-coverage-zoom]', '8');
   map.setZoom(zoomBefore); map._fire('zoom_changed');
+  // Ruggedness lives in the style menu now.
+  toggle('style');
   find('[data-rugged]').click();
   await until(() => tiles.dataset.layer === 'meridian-rugged' && tiles.children.length === 8, 'ruggedness overlay');
   find('[data-rugged]').click();
   expect(!tiles.children.length, 'ruggedness stayed');
+  toggle('settings');
   find('[data-feature="coverage"]').click();
   expect(!find('[data-toggle="coverage"]') && !find('#coverage.on'), 'hiding coverage');
   find('[data-feature="coverage"]').click();
@@ -685,10 +715,10 @@ async function check() {
   find('[data-feature="plonkit"]').click();
   expect(!toolbar().querySelector('a.meridian-layers-tg'), 'guide still visible');
   find('[data-feature="plonkit"]').click();
-  find('[data-rugged]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  find('[data-pop="settings"] [data-close]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
   // Escape closes the Street View panel first.
   expect(!svPanel(), 'Escape with settings open should close the panel first');
-  find('[data-rugged]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  find('[data-pop="settings"] [data-close]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
   expect(!find('[data-units]') && document.activeElement.dataset.toggle === 'settings', 'dismiss settings');
 
   // Better Breakdown mounting after us, then leaving.
@@ -739,14 +769,14 @@ async function check() {
   // ---------- screenshot scenes ----------
   const scene = location.hash.replace(/#|nocontrols/g, '');
   if (scene === 'tools') {
-    toggle('style'); toggle('style');
+    toggle('style'); find('[data-maptype="satellite"]').click(); toggle('style');
     toggle('coverage');
     find('[data-round="1"]').click();
     const peek = all('.meridian-peek')[0];
     peek.dispatchEvent(new Event('mouseenter'));
     await until(() => /Click to open/.test(find('.meridian-peek-card').textContent), 'scene card');
   } else if (scene === 'panel') {
-    toggle('style');
+    toggle('style'); find('[data-maptype="road"]').click(); toggle('style');
     toggle('coverage');
     find('[data-round="1"]').click();
     all('.meridian-peek')[0].click();
@@ -754,10 +784,10 @@ async function check() {
     await sleep(100);
   } else if (scene === 'rugged') {
     find('[data-round="1"]').click();
-    toggle('settings');
+    toggle('style');
     find('[data-rugged]').click();
     await until(() => [...tiles.children].some(c => c.getContext('2d').getImageData(128, 128, 1, 1).data[3]), 'rugged paint');
-    toggle('settings');
+    toggle('style');
   }
   await sleep(150);
   document.body.dataset.scene = 'ready';
