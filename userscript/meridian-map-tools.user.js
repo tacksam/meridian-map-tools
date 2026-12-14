@@ -240,7 +240,151 @@ if (window.top !== window) return;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
-// Map Tools 2.0: round-data. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+// Map Tools 2.0: round data. Pure parsers that turn GeoGuessr game and duel
+// responses into one RoundSet shape (docs/CONTRACTS-2.0.md). Loads in Node
+// (module.exports) and in the page (globalThis.MeridianRoundData).
+// Rule: a round that has not been guessed yet is never returned. The next
+// location can already be in `rounds` while the current result is showing.
+(() => {
+  "use strict";
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const numeric = value => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string' && value.trim() !== '') { const n = Number(value); return Number.isFinite(n) ? n : null; }
+    return null;
+  };
+  const text = value => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const country = value => {
+    const c = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    return /^[A-Z]{2}$/.test(c) ? c : null;
+  };
+
+  // GeoGuessr sends pano ids hex-encoded (each byte of the plain id as two hex
+  // digits). Decode only when the result is a plausible pano id; otherwise the
+  // input already was one.
+  function decodePanoId(id) {
+    if (typeof id !== 'string' || !id) return null;
+    if (id.length % 2 || !/^[0-9a-f]+$/i.test(id)) return id;
+    let out = '';
+    for (let i = 0; i < id.length; i += 2) out += String.fromCharCode(parseInt(id.slice(i, i + 2), 16));
+    return /^[A-Za-z0-9_-]{10,}$/.test(out) ? out : id;
+  }
+
+  function point(source) {
+    if (!isObject(source)) return null;
+    const lat = numeric(source.lat), lng = numeric(source.lng);
+    if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return {lat, lng};
+  }
+
+  // Timeouts without a pin can still carry placeholder coordinates.
+  function guessPoint(guess) {
+    if (!isObject(guess)) return null;
+    if (guess.noGuess === true || guess.skippedRound === true || (guess.timedOut === true && guess.timedOutWithGuess !== true)) return null;
+    return point(guess);
+  }
+
+  const EARTH_M = 6371008.8;
+  function metres(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * EARTH_M * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+
+  // Coordinates are null when the response leaves them out; country can still help.
+  function answerOf(source, code) {
+    const p = point(source);
+    return {
+      lat: p ? p.lat : null,
+      lng: p ? p.lng : null,
+      panoId: decodePanoId(text(source?.panoId) ?? text(source?.panoramaId)),
+      heading: numeric(source?.heading),
+      pitch: numeric(source?.pitch),
+      zoom: numeric(source?.zoom),
+      country: code
+    };
+  }
+
+  function roundOf(n, answer, guess, score, reported) {
+    const scoreValue = numeric(score);
+    let distance = guess ? numeric(reported) : null;
+    if (guess && distance === null && answer.lat !== null) distance = metres(answer, guess);
+    return {n, answer, guess, score: scoreValue, distance};
+  }
+
+  // GET or POST /api/v3/games/<token>, or GET /api/v3/challenges/<token>/game.
+  function fromGame(json) {
+    if (!isObject(json) || !Array.isArray(json.rounds)) return null;
+    const guesses = Array.isArray(json.player?.guesses) ? json.player.guesses : [];
+    const played = Math.min(guesses.length, json.rounds.length);
+    if (!played) return null;
+    const rounds = [];
+    for (let i = 0; i < played; i++) {
+      const round = isObject(json.rounds[i]) ? json.rounds[i] : {};
+      const guess = guesses[i];
+      const answer = answerOf(round, country(round.streakLocationCode) ?? country(round.countryCode));
+      rounds.push(roundOf(i + 1, answer, guessPoint(guess),
+        guess?.roundScoreInPoints ?? guess?.roundScore?.amount,
+        guess?.distanceInMeters ?? guess?.distance?.meters?.amount));
+    }
+    const finished = String(json.state ?? '').toLowerCase() === 'finished';
+    return {
+      key: text(json.token) ?? '',
+      kind: 'game',
+      current: finished ? null : played - 1,
+      rounds
+    };
+  }
+
+  // The one guess a player made in round n, or null.
+  function guessFor(player, n) {
+    const list = (Array.isArray(player?.guesses) ? player.guesses : []).filter(g => g?.roundNumber === n);
+    return list.length === 1 ? list[0] : null;
+  }
+
+  // GET game-server.geoguessr.com/api/duels/<id>. myPlayerId picks your own
+  // guesses. Returns null when that is ambiguous (team duels, unknown id).
+  function fromDuel(json, myPlayerId) {
+    if (!isObject(json) || !Array.isArray(json.rounds) || !Array.isArray(json.teams) || !text(myPlayerId)) return null;
+    if ([json, json.options, json.gameOptions].some(o => o?.isTeamDuels === true || o?.gameMode === 'TeamDuels')) return null;
+    if (json.teams.some(team => !Array.isArray(team?.players) || team.players.length !== 1)) return null;
+    const mine = json.teams.filter(team => team.players[0]?.playerId === myPlayerId);
+    if (mine.length !== 1) return null;
+    const me = mine[0].players[0];
+    const players = json.teams.map(team => team.players[0]);
+    const finished = String(json.status ?? '').toLowerCase() === 'finished';
+    const reached = numeric(json.currentRoundNumber);
+
+    const rounds = [];
+    const seen = new Set();
+    for (const round of json.rounds) {
+      const n = round?.roundNumber;
+      if (!Number.isInteger(n) || n < 1 || seen.has(n)) continue;
+      seen.add(n);
+      const guess = guessFor(me, n);
+      // Played: someone guessed, or the game is over and the round was reached
+      // (a round both players let time out has no guesses).
+      const played = guess || players.some(p => guessFor(p, n)) || (finished && reached !== null && n <= reached);
+      if (!played) continue;
+      const panorama = isObject(round.panorama) ? round.panorama : {};
+      const answer = answerOf(panorama, country(panorama.countryCode));
+      rounds.push(roundOf(n, answer, guessPoint(guess), guess?.score, guess?.distance));
+    }
+    if (!rounds.length) return null;
+    rounds.sort((a, b) => a.n - b.n);
+    return {
+      key: text(json.gameId) ?? '',
+      kind: 'duel',
+      current: finished ? null : rounds.length - 1,
+      rounds
+    };
+  }
+
+  const api = {decodePanoId, fromGame, fromDuel};
+  globalThis.MeridianRoundData = api;
+  if (typeof module !== 'undefined' && module?.exports) module.exports = api;
+})();
 
 // Only keep weak references to map instances. No panorama or camera tracking.
 const resultCandidates = [];
@@ -289,52 +433,108 @@ const resultCandidates = [];
 })();
 
 // A submitted guess can return before the result UI mounts. Hold one short-lived
-// clone and defer even decoding it until the page independently shows a result.
-function observeResults(allowed, display, needsCountry) {
+// clone of the page's own response and defer even decoding it until the page
+// independently shows a result (allowed()). Calls onRounds(roundSet) when a
+// result shows and onRounds(null) when it leaves. Returns sync(), which the
+// caller runs whenever the page may have changed.
+//
+// Games and challenges: /api/v3/games/<token> (the guess POST, or a GET while a
+// result shows) and /api/v3/challenges/<token>/game.
+// Duels: the page's own game-server.geoguessr.com/api/duels/<id> reads. The
+// latest one is kept (undecoded) for the duel on screen and decoded only once
+// the gate opens, which for duels is the final summary. Your player id comes
+// from one /api/v3/profiles read, made only then, and is cached.
+//
+// 1.x call site: observeResults(allowed, display, needsCountry) still works.
+// With a third function argument, display gets {actual: 'AU'} or null.
+function observeResults(allowed, onRounds, legacyNeeds) {
+  const RD = globalThis.MeridianRoundData;
+  const legacy = typeof legacyNeeds === 'function';
+  const wanted = legacy ? legacyNeeds : () => true;
+  const emit = !legacy ? onRounds : set => {
+    if (!set) return onRounds(null);
+    const round = set.rounds[set.current ?? set.rounds.length - 1];
+    if (round?.answer.country) onRounds({actual: round.answer.country});
+  };
   const original = window.fetch;
-  let pending, sequence = 0, showing = false;
+  const GAME_SERVER = 'https://game-server.geoguessr.com';
+  let pending, sequence = 0, showing = null;
+
+  // {kind, page, key, id} for the page on screen, or null.
   function route() {
-    return location.pathname.match(/^\/(?:[a-z]{2}\/)?(?:game|results|challenge)\/([^/]+)\/?$/)?.[1];
+    const path = location.pathname;
+    let m = path.match(/^\/(?:[a-z]{2}\/)?(game|results|challenge)\/([^/]+)(?:\/summary)?\/?$/);
+    if (m) return {kind: 'game', page: m[1], key: m[2], id: 'game:' + m[2]};
+    m = path.match(/^\/(?:[a-z]{2}\/)?duels?\/([^/]+)(?:\/summary)?\/?$/);
+    if (m) return {kind: 'duel', page: 'duels', key: m[1], id: 'duel:' + m[1]};
+    return null;
+  }
+  function matches(url, r) {
+    if (r.kind === 'duel') return url.origin === GAME_SERVER && url.pathname === '/api/duels/' + r.key;
+    if (url.origin !== location.origin) return false;
+    if (url.pathname === '/api/v3/games/' + r.key) return true;
+    // A challenge page plays its own game, whose token differs from the challenge's.
+    return r.page === 'challenge' && (url.pathname === '/api/v3/challenges/' + r.key + '/game' ||
+      /^\/api\/v3\/games\/[A-Za-z0-9_-]+$/.test(url.pathname));
+  }
+
+  let myId = null, myIdAt = 0, myIdRead = null;
+  function playerId() {
+    if (myId) return Promise.resolve(myId);
+    if (myIdRead) return myIdRead;
+    if (Date.now() - myIdAt < 60000) return Promise.resolve(null); // one retry a minute after a failure
+    myIdAt = Date.now();
+    myIdRead = Promise.resolve()
+      .then(() => original.call(window, '/api/v3/profiles', {credentials: 'same-origin', headers: {Accept: 'application/json'}}))
+      .then(res => res?.ok ? res.json() : null)
+      .then(me => {
+        const id = me?.user?.id ?? me?.user?.userId ?? me?.id ?? me?.userId;
+        if (typeof id === 'string' && id) myId = id;
+        return myId;
+      })
+      .catch(() => null)
+      .finally(() => { myIdRead = null; });
+    return myIdRead;
   }
 
   function sync() {
-    const key = route();
-    if (showing && (!allowed() || key !== showing)) {
-      showing = false;
+    const r = route();
+    if (showing && (!allowed() || r?.id !== showing)) {
+      showing = null;
       sequence++;
       pending = null;
-      display(null);
+      emit(null);
     }
-    if (!needsCountry()) { pending = null; return; }
-    if (!pending || !allowed() || pending.key !== key) return;
-    const {copy, serial} = pending;
+    if (!wanted()) { pending = null; return; }
+    if (pending && pending.id !== r?.id) pending = null;
+    if (!pending || !allowed()) return;
+    const {copy, serial, kind} = pending;
     pending = null;
-    showing = key;
-    copy.json().then(game => {
-      if (serial !== sequence || !needsCountry() || route() !== key || !allowed()) return;
-      const guesses = game?.player?.guesses;
-      if (!Array.isArray(guesses) || !guesses.length || !Array.isArray(game.rounds)) return;
-      // The next location may already be included. Never use rounds.at(-1).
-      const answer = game.rounds[guesses.length - 1];
-      const code = answer?.streakLocationCode || answer?.countryCode;
-      if (typeof code === 'string' && /^[a-z]{2}$/i.test(code)) display({actual: code.toUpperCase()});
-    }).catch(() => {});
+    showing = r.id;
+    const fresh = () => serial === sequence && wanted() && route()?.id === r.id && allowed();
+    const show = set => { if (set && fresh()) emit(set); };
+    const read = copy.json();
+    if (kind === 'duel') Promise.all([read, playerId()]).then(([json, me]) => { if (me) show(RD.fromDuel(json, me)); }).catch(() => {});
+    else read.then(json => show(RD.fromGame(json))).catch(() => {});
   }
 
   window.fetch = function (input, init) {
     const response = original.apply(this, arguments);
     try {
+      const r = route();
+      if (!r || !wanted()) return response;
       const url = new URL(input?.url || input, location.href);
-      const key = route();
-      if (!needsCountry() || !key || url.origin !== location.origin || url.pathname !== '/api/v3/games/' + key) return response;
+      if (!matches(url, r)) return response;
       const submitted = (init?.method || input?.method || 'GET').toUpperCase() === 'POST';
-      if (!submitted && !allowed()) return response;
+      // Games: a guess POST, or a read while a result shows. Duels: any read of
+      // this duel, kept undecoded until its summary.
+      if (r.kind === 'game' && !submitted && !allowed()) return response;
       const serial = ++sequence;
       pending = null;
       response.then(res => {
-        if (!res.ok || !needsCountry() || serial !== sequence || key !== route()) return;
-        pending = {key, serial, copy: res.clone()};
-        setTimeout(() => { if (pending?.serial === serial) pending = null; }, 10000);
+        if (!res.ok || !wanted() || serial !== sequence || route()?.id !== r.id) return;
+        pending = {id: r.id, kind: r.kind, serial, copy: res.clone()};
+        if (r.kind === 'game') setTimeout(() => { if (pending?.serial === serial) pending = null; }, 10000);
         sync();
       }).catch(() => {});
     } catch {}
@@ -343,7 +543,156 @@ function observeResults(allowed, display, needsCountry) {
   return sync;
 }
 
-// Map Tools 2.0: history-near. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+// Map Tools 2.0: your history near here. Reads Meridian Stats' rows
+// (IndexedDB "meridian-stats", store "rows"; ~/meridian-stats docs/data-format.md)
+// read-only and never creates, upgrades or writes that database.
+// Pure part: summarise(rows, point, radiusKm), exported for tests.
+(() => {
+  "use strict";
+  const DB = 'meridian-stats', STORE = 'rows';
+  const KM_PER_DEG = 111.195;
+  const EARTH_KM = 6371.0088;
+  const CODE = /^[A-Z]{2}$/;
+
+  const finite = v => typeof v === 'number' && Number.isFinite(v);
+  function coords(p) {
+    return p && finite(p.lat) && finite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 ? p : null;
+  }
+  function km(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * EARTH_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+
+  // Rows with a usable answer point, in a flat form that is cheap to scan.
+  function index(rows) {
+    const out = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const p = coords(row?.actualCoordinates);
+      if (p) out.push({lat: p.lat, lng: p.lng, row});
+    }
+    return out;
+  }
+
+  // Near = {count, avgScore, rightCountryPct, topGuessed, closest}. Takes rows
+  // or the output of index(). `exclude` skips one game id (the game on screen).
+  function summarise(rows, point, radiusKm = 300, exclude = null) {
+    const centre = coords(point);
+    const radius = finite(radiusKm) && radiusKm > 0 ? radiusKm : 300;
+    const items = Array.isArray(rows) && rows.length && 'row' in Object(rows[0]) ? rows : index(rows);
+    const hits = [];
+    if (centre) {
+      // Bounding box first; exact distance only for rows inside it.
+      const dLat = radius / KM_PER_DEG;
+      const cos = Math.cos(centre.lat * Math.PI / 180);
+      const dLng = cos > 1e-6 ? radius / (KM_PER_DEG * cos) : 360;
+      for (const item of items) {
+        if (Math.abs(item.lat - centre.lat) > dLat) continue;
+        if (dLng < 180 && Math.abs(((item.lng - centre.lng + 540) % 360) - 180) > dLng) continue;
+        if (exclude && item.row.gameId === exclude) continue;
+        const away = km(centre, item);
+        if (away <= radius) hits.push({away, row: item.row});
+      }
+    }
+    let scored = 0, total = 0, coded = 0, right = 0;
+    const guessed = new Map();
+    for (const {row} of hits) {
+      if (finite(row.score)) { scored++; total += row.score; }
+      const actual = typeof row.actualCode === 'string' ? row.actualCode.toUpperCase() : '';
+      const guess = typeof row.guessedCode === 'string' ? row.guessedCode.toUpperCase() : '';
+      if (CODE.test(actual)) { coded++; if (guess === actual) right++; }
+      if (CODE.test(guess)) guessed.set(guess, (guessed.get(guess) || 0) + 1);
+    }
+    hits.sort((a, b) => a.away - b.away);
+    return {
+      count: hits.length,
+      avgScore: scored ? Math.round(total / scored) : null,
+      rightCountryPct: coded ? Math.round(100 * right / coded) : null,
+      topGuessed: [...guessed].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([code, n]) => ({code, n})),
+      closest: hits.slice(0, 5).map(({away, row}) => ({
+        playedAt: finite(row.playedAt) ? row.playedAt : null,
+        score: finite(row.score) ? row.score : null,
+        distance: finite(row.distance) ? row.distance : null, // how far off the guess was, metres
+        actualCode: typeof row.actualCode === 'string' ? row.actualCode : '',
+        guessedCode: typeof row.guessedCode === 'string' ? row.guessedCode : '',
+        awayKm: Math.round(away * 10) / 10 // from the point asked about
+      }))
+    };
+  }
+
+  function createHistoryNear(idb = globalThis.indexedDB ?? (typeof indexedDB !== 'undefined' ? indexedDB : undefined)) {
+    let exists = null;     // Promise<boolean>
+    let cache = null, cacheKey;  // Promise<items|null>
+
+    // True only if the database already exists with the rows store.
+    function available() {
+      if (!exists) exists = probe().catch(() => false);
+      return exists;
+    }
+    async function probe() {
+      if (!idb) return false;
+      if (typeof idb.databases === 'function') {
+        const list = await idb.databases();
+        if (!list.some(d => d?.name === DB)) return false;
+      }
+      const db = await openExisting();
+      if (!db) return false;
+      const ok = db.objectStoreNames.contains(STORE);
+      db.close();
+      return ok;
+    }
+    // Opens without a version, so an existing database is never upgraded. A
+    // missing one would be created at version 1: abort that in onupgradeneeded.
+    function openExisting() {
+      return new Promise(resolve => {
+        let request;
+        try { request = idb.open(DB); } catch { resolve(null); return; }
+        request.onupgradeneeded = () => { try { request.transaction.abort(); } catch {} };
+        request.onsuccess = () => {
+          const db = request.result;
+          db.onversionchange = () => db.close(); // never block Stats' own upgrades
+          resolve(db);
+        };
+        request.onerror = event => { event?.preventDefault?.(); resolve(null); };
+        request.onblocked = () => resolve(null);
+      });
+    }
+    async function readRows() {
+      if (!(await available())) return null;
+      const db = await openExisting();
+      if (!db) return null;
+      try {
+        if (!db.objectStoreNames.contains(STORE)) return null;
+        return await new Promise(resolve => {
+          const tx = db.transaction(STORE, 'readonly');
+          const req = tx.objectStore(STORE).getAll();
+          req.onsuccess = () => resolve(index(req.result));
+          req.onerror = () => resolve(null);
+        });
+      } catch { return null; } finally { db.close(); }
+    }
+
+    // Rows are read once and cached; a different round key reads them again.
+    async function near(point, radiusKm = 300, roundKey) {
+      if (!coords(point)) return null;
+      if (!cache || (roundKey !== undefined && roundKey !== cacheKey)) {
+        cacheKey = roundKey;
+        cache = readRows().catch(() => null);
+      }
+      const items = await cache;
+      if (!items) { cache = null; return null; }
+      return summarise(items, point, radiusKm, roundKey || null);
+    }
+    function refresh() { cache = null; exists = null; }
+    return {available, near, refresh};
+  }
+
+  globalThis.createHistoryNear = createHistoryNear;
+  const api = {createHistoryNear, summarise, index};
+  globalThis.MeridianHistoryNear = api;
+  if (typeof module !== 'undefined' && module?.exports) module.exports = api;
+})();
 
 // Mapzen/Tilezen Terrarium tiles, AWS Open Data. Only request a visible tile's
 // source. At zooms above 12, several displayed tiles share one height grid.
