@@ -4,8 +4,10 @@ const {version} = require('../package.json');
 
 const inputs = [
   'packages/terrain/index.js',
-  'src/map-layers-core.js', 'src/camera-probe.js', 'src/results.js',
-  'src/terrain.js', 'src/overlays.js', 'src/ruler.js', 'src/map-layers.js'
+  'src/map-layers-core.js', 'src/round-data.js', 'src/camera-probe.js', 'src/results.js', 'src/history-near.js',
+  'src/terrain.js', 'src/overlays.js', 'src/map-style.js',
+  'src/sv.js', 'src/streetview-panel.js', 'src/pin-peek.js', 'src/round-focus.js',
+  'src/ruler.js', 'src/map-layers.js'
 ];
 function build() {
   const license = fs.readFileSync(path.join(__dirname, '../LICENSE'), 'utf8');

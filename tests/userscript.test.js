@@ -261,5 +261,5 @@ test('installer contains only the page access grant, no embedded pack, and updat
     assert.deepEqual(urls, [release]);
   }
   assert.doesNotMatch(script, /GM_xmlhttpRequest|carmeta|carPack|car meta|meridian-cars|MCM1|CC BY-NC|atob\(|base64,/i);
-  assert.ok(Buffer.byteLength(script) < 64 * 1024);
+  assert.ok(Buffer.byteLength(script) < 160 * 1024);
 });

@@ -240,6 +240,8 @@ if (window.top !== window) return;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
+// Map Tools 2.0: round-data. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+
 // Only keep weak references to map instances. No panorama or camera tracking.
 const resultCandidates = [];
 (() => {
@@ -340,6 +342,8 @@ function observeResults(allowed, display, needsCountry) {
   };
   return sync;
 }
+
+// Map Tools 2.0: history-near. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
 
 // Mapzen/Tilezen Terrarium tiles, AWS Open Data. Only request a visible tile's
 // source. At zooms above 12, several displayed tiles share one height grid.
@@ -558,6 +562,16 @@ function removeOverlay(map, type) {
     if (arr.getAt(i) === type) arr.removeAt(i);
   }
 }
+
+// Map Tools 2.0: map-style. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+
+// Map Tools 2.0: sv. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+
+// Map Tools 2.0: streetview-panel. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+
+// Map Tools 2.0: pin-peek. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+
+// Map Tools 2.0: round-focus. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
 
 // Drawings belong to a result map and never persist between rounds.
 function createRuler(C, attached, getPrefs, drawPanel) {
