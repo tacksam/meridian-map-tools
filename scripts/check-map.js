@@ -611,10 +611,7 @@ async function check() {
   expect(find('[data-coverage-opacity]') === strength && /5%/.test(strength.parentNode.textContent)
     && map.getDiv().style.getPropertyValue('--meridian-coverage-opacity') === '0.05', 'coverage slider did not apply');
   strength.dispatchEvent(new Event('change', {bubbles: true}));
-  expect(map.getDiv().hasAttribute('data-meridian-coverage-vivid'), 'bright blue coverage not on by default');
-  find('[data-coverage-vivid]').click();
-  expect(!map.getDiv().hasAttribute('data-meridian-coverage-vivid'), 'bright blue coverage did not turn off');
-  find('[data-coverage-vivid]').click();
+  expect(map.getDiv().hasAttribute('data-meridian-coverage-vivid') && !find('[data-coverage-vivid]'), 'coverage not bright blue, or its setting still shown');
   const zoomBefore = map.getZoom();
   map.setZoom(3); map._fire('zoom_changed');
   expect(!find('#coverage.on') && /shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not hidden zoomed out');
