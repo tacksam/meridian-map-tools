@@ -245,10 +245,14 @@ function createTerrain(C) {
     }
     return task;
   }
+  // Zoomed out, one source tile at the zoom below serves four displayed tiles:
+  // a quarter of the downloads and shading where the map shows the most
+  // tiles, with no visible loss at that scale. Beyond 12 the data runs out.
+  const sourceZoom = zoom => zoom >= 9 ? Math.min(maxZoom, zoom) : Math.max(0, zoom - 1);
   async function paintReliefTile(canvas, x, y, zoom, isCurrent) {
     if (!reliefWorker()) return paint("relief", canvas, x, y, zoom, isCurrent);
     if (!isCurrent()) return;
-    const z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z), n = 2 ** z;
+    const z = sourceZoom(zoom), factor = 2 ** (zoom - z), n = 2 ** z;
     const sx = Math.floor(x / factor), sy = Math.floor(y / factor);
     let bitmap;
     try {
@@ -261,7 +265,7 @@ function createTerrain(C) {
     if (!isCurrent()) return;
     const ctx = canvas.getContext("2d");
     if (factor === 1) { ctx.drawImage(bitmap, 0, 0); return; }
-    // Beyond zoom 12 one source tile covers several displayed tiles.
+    // One source tile covers several displayed tiles: draw its part enlarged.
     const part = size / factor;
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(bitmap, (x % factor) * part, (y % factor) * part, part, part, 0, 0, size, size);
