@@ -249,12 +249,17 @@ test('opacity changes reuse canvases and releasing a layer preserves other scrip
   assert.deepEqual(p.overlays, [other]);
 });
 
-test('installer contains only the page access grant and no embedded pack or download path', () => {
+test('installer contains only the page access grant, no embedded pack, and updates only from its own release', () => {
   const script = build();
   const header = script.split('// ==/UserScript==')[0];
   assert.deepEqual([...header.matchAll(/^\/\/ @grant\s+(\S+)/gm)].map(m => m[1]), ['unsafeWindow']);
   assert.match(header, /@license +MIT$/m);
-  assert.doesNotMatch(header, /@(connect|require|resource|include|downloadURL|updateURL)/);
+  assert.doesNotMatch(header, /@(connect|require|resource|include)\b/);
+  const release = 'https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js';
+  for (const key of ['downloadURL', 'updateURL']) {
+    const urls = [...header.matchAll(new RegExp(`^// @${key}\\s+(\\S+)`, 'gm'))].map(m => m[1]);
+    assert.deepEqual(urls, [release]);
+  }
   assert.doesNotMatch(script, /GM_xmlhttpRequest|carmeta|carPack|car meta|meridian-cars|MCM1|CC BY-NC|atob\(|base64,/i);
   assert.ok(Buffer.byteLength(script) < 64 * 1024);
 });

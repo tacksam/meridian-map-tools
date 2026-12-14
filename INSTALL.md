@@ -5,7 +5,7 @@ For unranked study after a guess. Tested on simulated results in Chrome. Live Ge
 ## Install one file
 
 1. Enable either Tampermonkey or Violentmonkey.
-2. Open **meridian-map-tools.user.js**. Review the script and confirm installation if prompted. For a local file, open it in a text editor, copy everything into a new script in the manager, replace the template and save.
+2. Open the [install link](https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js). Review the script and confirm installation. For a local file, open it in a text editor, copy everything into a new script in the manager, replace the template and save.
 3. Disable older copies, reload GeoGuessr and finish an unranked singleplayer round. Look near the top left of the result map, beside or below Better Breakdown if present.
 
 No developer tools, source ZIP, API keys or extra files are required.
@@ -23,6 +23,6 @@ The script runs on https://www.geoguessr.com/ and requests only `unsafeWindow` t
 
 ## Update or remove
 
-Replace the existing script with the new file and reload. To remove it, disable or delete the script in the manager and reload. Use **Reset settings** first to restore the saved defaults.
+Your manager checks this repository's latest release for updates. To update by hand, open the install link again and reload. To remove it, disable or delete the script in the manager and reload. Use **Reset settings** first to restore the saved defaults.
 
 The script includes its MIT licence. Terrain uses Mapzen/Tilezen Terrarium tiles.

@@ -9,7 +9,7 @@ For unranked study only. Controls appear on results and disappear when guessing 
 ## Install
 
 1. Enable Tampermonkey or Violentmonkey in your browser.
-2. Open the supplied **meridian-map-tools.user.js** or the [installer source](userscript/meridian-map-tools.user.js). Confirm installation if prompted. If you see code, copy the entire raw file into a new script in your manager, replacing the template, then save.
+2. Open the [install link](https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js) and confirm installation. Updates then install through your manager. If you see code, copy the entire raw file into a new script in your manager, replacing the template, then save.
 3. Keep only one copy enabled. Reload GeoGuessr and finish an unranked singleplayer round. Look for the round buttons near the top left of the result map.
 
 The installer is the only file you need. Terrain loads over the internet as you explore. See [installation, permissions and removal](INSTALL.md).

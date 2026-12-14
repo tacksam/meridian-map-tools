@@ -16,6 +16,10 @@ function build() {
 // @version      ${version}
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
+// @homepageURL  https://github.com/tacksam/meridian-map-tools
+// @supportURL   https://github.com/tacksam/meridian-map-tools/issues
+// @downloadURL  https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js
+// @updateURL    https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js
 // @match        https://www.geoguessr.com/*
 // @run-at       document-start
 // @noframes
