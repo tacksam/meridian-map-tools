@@ -3,8 +3,27 @@
 function createTerrain(C) {
   "use strict";
   const size = 256, maxZoom = 12;
+  // Decoded grids cost 256 KiB each, slopes as much again, relief shade 64 KiB.
+  const budget = 48 * 1024 * 1024;
   const ready = new Map(), pending = new Map();
-  let generation = 0;
+  let generation = 0, bytes = 0;
+
+  // Count a lazily added grid against the budget, then drop the oldest tiles.
+  function grow(tile, array) {
+    if (ready.get(tile.key) === tile) {
+      tile.bytes += array.byteLength;
+      bytes += array.byteLength;
+      trim();
+    }
+    return array;
+  }
+  function trim() {
+    while (bytes > budget && ready.size > 1) {
+      const [key, tile] = ready.entries().next().value;
+      ready.delete(key);
+      bytes -= tile.bytes;
+    }
+  }
 
   async function decode(key, signal) {
     const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${key}.png`;
@@ -35,10 +54,10 @@ function createTerrain(C) {
     const controller = new AbortController();
     const task = decode(key, controller.signal).then(heights => {
       if (controller.signal.aborted) return;
-      const tile = {heights};
+      const tile = {key, heights, bytes: heights.byteLength};
       ready.set(key, tile);
-      // At most 48 MiB for decoded grids, including lazily calculated slopes.
-      if (ready.size > 96) ready.delete(ready.keys().next().value);
+      bytes += tile.bytes;
+      trim();
       return tile;
     }).finally(() => {
       // A newer request for the same key can already exist after stop().
@@ -108,7 +127,24 @@ function createTerrain(C) {
   }
   const altitude = palette(elevation, 1), steepness = palette(ruggedness, 20);
 
-  function legend(rugged) {
+  // Relief colours looked up by height (10 m steps to 6,000 m) and shade (64 steps).
+  let reliefTable = null;
+  function relief() {
+    if (reliefTable) return reliefTable;
+    reliefTable = new Uint32Array(601 * 64);
+    const view = new Uint8ClampedArray(reliefTable.buffer);
+    for (let h = 0; h <= 600; h++) {
+      for (let s = 0; s < 64; s++) view.set(C.reliefColour(Math.max(1, h * 10), (s + 0.5) / 64), (h * 64 + s) * 4);
+    }
+    return reliefTable;
+  }
+
+  function legend(mode) {
+    if (mode === "relief") {
+      return `<div><b>Terrain relief</b>
+      <div class="meridian-layers-note">Shaded from Mapzen / Tilezen elevation · AWS Open Data</div></div>`;
+    }
+    const rugged = mode === true || mode === "rugged";
     const stops = rugged ? ruggedness : elevation;
     const gradient = stops.map(([, r, g, b, a]) => `rgba(${r},${g},${b},${a / 255})`).join(",");
     const labels = rugged ? ["Flat", "Rolling", "Steep"] : ["0", "400", "1,400", "2,400+"];
@@ -118,7 +154,7 @@ function createTerrain(C) {
       <div class="meridian-layers-note">Mapzen / Tilezen · AWS Open Data</div></div>`;
   }
 
-  async function paint(rugged, canvas, x, y, zoom, isCurrent) {
+  async function paint(mode, canvas, x, y, zoom, isCurrent) {
     if (!isCurrent()) return;
     const epoch = generation, z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z);
     const sx = Math.floor(x / factor), sy = Math.floor(y / factor), n = 2 ** z;
@@ -134,11 +170,15 @@ function createTerrain(C) {
 
     // Compute slopes at the true source resolution before enlarging, avoiding
     // artificial flat strips where a neighbour has not yet been downloaded.
-    function grid(angles) {
+    // Relief shade is computed the same way and stored as bytes.
+    function grid(kind) {
       function values(data, row) {
         if (!data) return;
-        if (!angles) return data.heights;
-        return data.angles ||= C.tileSlopes(data.heights, z, row);
+        if (kind === "angles") return data.angles ||= grow(data, C.tileSlopes(data.heights, z, row));
+        if (kind === "shade") {
+          return data.shade ||= grow(data, Uint8ClampedArray.from(C.tileHillshade(data.heights, z, row), v => v * 255));
+        }
+        return data.heights;
       }
       const main = values(tile, sy);
       if (factor === 1) return main;
@@ -146,14 +186,20 @@ function createTerrain(C) {
       return magnify(main, neighbour, x % factor * size / factor, y % factor * size / factor, factor);
     }
 
-    const heights = grid(false), angles = rugged && grid(true);
+    const rugged = mode === "rugged", shaded = mode === "relief";
+    const heights = grid("heights"), angles = rugged && grid("angles"), shade = shaded && grid("shade");
+    const table = shaded && relief();
     const ctx = canvas.getContext("2d"), image = ctx.createImageData(size, size);
     const pixels = new Uint32Array(image.data.buffer);
     for (let i = 0; i < pixels.length; i++) {
       // Terrarium has no water mask. Leave sea level and lower transparent
       // so coastal tiles do not tint the ocean like low-lying land.
       if (!(heights[i] > 0)) continue;
-      if (rugged) {
+      if (shaded) {
+        const h = Math.min(600, Math.round(heights[i] / 10)), s = Math.min(63, shade[i] >> 2);
+        pixels[i] = table[h * 64 + s];
+        if (heights[i] < 6) image.data[i * 4 + 3] = image.data[i * 4 + 3] * heights[i] / 6;
+      } else if (rugged) {
         pixels[i] = steepness[Math.min(steepness.length - 1, Math.round(angles[i] * 20))];
       } else {
         pixels[i] = altitude[Math.min(altitude.length - 1, Math.round(heights[i]))];
@@ -164,7 +210,8 @@ function createTerrain(C) {
     ctx.putImageData(image, 0, 0);
   }
 
-  return {paintElevation: paint.bind(null, false), paintRugged: paint.bind(null, true), legend, stop};
+  return {paintElevation: paint.bind(null, "elevation"), paintRugged: paint.bind(null, "rugged"),
+    paintRelief: paint.bind(null, "relief"), legend, stop};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createTerrain;

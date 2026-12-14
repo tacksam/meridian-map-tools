@@ -44,3 +44,5 @@ function removeOverlay(map, type) {
     if (arr.getAt(i) === type) arr.removeAt(i);
   }
 }
+
+if (typeof module !== "undefined" && module.exports) module.exports = {createOverlay, removeOverlay};
