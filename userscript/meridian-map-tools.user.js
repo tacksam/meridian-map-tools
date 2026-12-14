@@ -1252,13 +1252,885 @@ function createMapStyle(C, terrain, options = {}) {
 if (typeof module !== "undefined" && module.exports) module.exports = createMapStyle;
 else globalThis.createMapStyle = createMapStyle;
 
-// Map Tools 2.0: sv. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+(function (root) {
+  'use strict';
+  // Street View lookups through the page's own Google Maps API (no keys, no
+  // extra hosts). Pure helpers load in Node for tests; lookups need the page.
 
-// Map Tools 2.0: streetview-panel. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+  const RADII = [50, 1000, 10000, 50000, 250000];
+  const CACHE_SIZE = 100;
+  const R = 6371008.8, rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 
-// Map Tools 2.0: pin-peek. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+  function distance(a, b) {
+    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  // The point `metres` away along `heading` (degrees clockwise from north).
+  function offset(p, metres, heading) {
+    const d = metres / R, h = rad(heading), la = rad(p.lat), lo = rad(p.lng);
+    const lat = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(h));
+    const lng = lo + Math.atan2(Math.sin(h) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(lat));
+    return {lat: deg(lat), lng: ((deg(lng) + 540) % 360) - 180};
+  }
 
-// Map Tools 2.0: round-focus. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+  // The search grows through RADII and stops at maxM.
+  function radiusSteps(maxM = 250000) {
+    const max = Math.max(1, Number(maxM) || 250000);
+    const steps = RADII.filter(r => r < max);
+    return [...steps, max];
+  }
+
+  const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d;
+  const round = (v, p) => Math.round(v * 10 ** p) / 10 ** p;
+  const normHeading = h => ((num(h) % 360) + 360) % 360;
+  const fovFromZoom = zoom => Math.max(10, Math.min(100, round(180 / 2 ** num(zoom, 1), 1)));
+
+  // A plain Google Maps link: a panorama when its id is known, else the point.
+  function mapsUrl(view) {
+    if (!view) return null;
+    const params = new URLSearchParams({api: '1', map_action: 'pano'});
+    if (view.panoId) params.set('pano', String(view.panoId));
+    else if (Number.isFinite(view.lat) && Number.isFinite(view.lng)) params.set('viewpoint', `${round(view.lat, 6)},${round(view.lng, 6)}`);
+    else return null;
+    params.set('heading', String(round(normHeading(view.heading), 1)));
+    params.set('pitch', String(round(Math.max(-90, Math.min(90, num(view.pitch))), 1)));
+    params.set('fov', String(Number.isFinite(view.fov) ? view.fov : fovFromZoom(view.zoom)));
+    return 'https://www.google.com/maps/@?' + params;
+  }
+
+  // Google's keyless thumbnail. Cards fall back to text if it fails.
+  function thumbUrl(pano, w = 320, h = 160) {
+    if (!pano?.panoId) return null;
+    const params = new URLSearchParams({panoid: String(pano.panoId), cb_client: 'maps_sv.tactile.gps',
+      w: String(w), h: String(h), yaw: String(round(normHeading(pano.heading), 1)), pitch: '0', thumbfov: '100'});
+    return 'https://streetviewpixels-pa.googleapis.com/v1/thumbnail?' + params;
+  }
+
+  // Dates are 'YYYY-MM'. Google's own date field names change, so look for a Date.
+  function monthOf(value) {
+    if (value instanceof Date && !isNaN(value)) return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}`;
+    if (typeof value === 'string' && /^\d{4}-\d{2}/.test(value)) return value.slice(0, 7);
+    return null;
+  }
+  function timeEntries(time) {
+    const out = [];
+    for (const entry of Array.isArray(time) ? time : []) {
+      const panoId = entry?.pano;
+      if (typeof panoId !== 'string') continue;
+      let date = null;
+      for (const value of Object.values(entry)) if ((date = monthOf(value))) break;
+      if (date) out.push({panoId, date});
+    }
+    return out.sort((a, b) => b.date.localeCompare(a.date));
+  }
+  function formatMonth(date) {
+    const m = /^(\d{4})-(\d{2})$/.exec(date || '');
+    if (!m) return '';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${months[Number(m[2]) - 1] || ''} ${m[1]}`.trim();
+  }
+
+  // Turn a StreetViewPanoramaData into our Pano.
+  function toPano(data, from) {
+    const loc = data?.location;
+    const ll = loc?.latLng;
+    const lat = typeof ll?.lat === 'function' ? ll.lat() : ll?.lat, lng = typeof ll?.lng === 'function' ? ll.lng() : ll?.lng;
+    if (!loc?.pano || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    return {panoId: loc.pano, lat, lng, heading: normHeading(data.tiles?.centerHeading), pitch: 0,
+      distance: from ? distance(from, {lat, lng}) : 0, date: monthOf(data.imageDate)};
+  }
+
+  // getPanorama answers by callback, by promise or both. Errors mean "none".
+  function query(service, request) {
+    return new Promise(resolve => {
+      let done = false;
+      const finish = data => { if (!done) { done = true; resolve(data || null); } };
+      try {
+        const p = service.getPanorama(request, (data, status) => finish(status === 'OK' ? data : null));
+        if (p && typeof p.then === 'function') p.then(r => finish(r?.data), () => finish(null));
+      } catch { finish(null); }
+    });
+  }
+
+  // Try each radius in turn; the first hit is the nearest within it.
+  async function searchNearest(lookup, point, maxM) {
+    for (const radius of radiusSteps(maxM)) {
+      const pano = await lookup(point, radius);
+      if (pano) return pano;
+    }
+    return null;
+  }
+
+  function lru(size) {
+    const m = new Map();
+    return {
+      get(k) { if (!m.has(k)) return undefined; const v = m.get(k); m.delete(k); m.set(k, v); return v; },
+      set(k, v) { m.delete(k); m.set(k, v); while (m.size > size) m.delete(m.keys().next().value); return v; },
+      get size() { return m.size; }
+    };
+  }
+
+  // The live part, bound to the page's google.maps when first used.
+  function createSV(getMaps = () => (typeof window !== 'undefined' ? window : root).google?.maps) {
+    const near = lru(CACHE_SIZE), byIdCache = lru(CACHE_SIZE);
+    let service = null;
+    function svc() {
+      const maps = getMaps();
+      if (!maps?.StreetViewService) return null;
+      return service || (service = new maps.StreetViewService());
+    }
+    function request(extra) {
+      const maps = getMaps();
+      const req = {...extra};
+      if (maps?.StreetViewPreference?.NEAREST) req.preference = maps.StreetViewPreference.NEAREST;
+      if (maps?.StreetViewSource?.GOOGLE) req.sources = [maps.StreetViewSource.GOOGLE];
+      else if (maps?.StreetViewSource?.OUTDOOR) req.source = maps.StreetViewSource.OUTDOOR;
+      return req;
+    }
+    async function lookup(point, radius) {
+      const s = svc();
+      if (!s) return null;
+      return toPano(await query(s, request({location: {lat: point.lat, lng: point.lng}, radius})), point);
+    }
+    function nearest(point, maxM = 250000) {
+      if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return Promise.resolve(null);
+      const key = `${round(point.lat, 5)},${round(point.lng, 5)},${maxM}`;
+      const hit = near.get(key);
+      if (hit !== undefined) return hit;
+      const task = searchNearest(lookup, point, maxM).catch(() => null);
+      near.set(key, task);
+      task.then(p => { if (!p && !svc()) near.set(key, undefined); });
+      return task;
+    }
+    // One panorama by id, with its other dates.
+    function byId(panoId) {
+      if (!panoId) return Promise.resolve(null);
+      const hit = byIdCache.get(panoId);
+      if (hit !== undefined) return hit;
+      const s = svc();
+      if (!s) return Promise.resolve(null);
+      const task = query(s, {pano: panoId}).then(data => {
+        const pano = toPano(data);
+        return pano && {...pano, times: timeEntries(data?.time)};
+      });
+      return byIdCache.set(panoId, task);
+    }
+    async function dates(panoId) {
+      return (await byId(panoId))?.times || [];
+    }
+    return {nearest, byId, dates};
+  }
+
+  const live = createSV();
+  const api = {RADII, CACHE_SIZE, radiusSteps, mapsUrl, thumbUrl, timeEntries, monthOf, formatMonth, toPano,
+    searchNearest, query, lru, createSV, distance, offset, fovFromZoom,
+    nearest: live.nearest, byId: live.byId, dates: live.dates};
+  root.MeridianSV = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+(function (root) {
+  'use strict';
+  // The split Street View panel. It lives inside the result map's own div,
+  // uses the page's official StreetViewPanorama and closes with the gate.
+  // Its keys (3, 4, N, Esc) work only while it is open and focus is not in a
+  // field: one capture listener, removed on close.
+
+  const KEYS = {'3': 'forward', '4': 'back', n: 'north', N: 'north', Escape: 'close'};
+  function isField(t) {
+    // Text entry and pickers keep their keys; checkboxes and buttons don't.
+    const tag = String(t?.tagName || '').toUpperCase();
+    if (tag === 'INPUT') return !/^(checkbox|radio|button|submit|reset|range|color)$/i.test(t.type || 'text');
+    return tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable === true;
+  }
+  function keyAction(event, open) {
+    if (!open || !event || event.defaultPrevented) return null;
+    if (event.ctrlKey || event.metaKey || event.altKey) return null;
+    if (isField(event.target)) return null;
+    return KEYS[event.key] || null;
+  }
+  const clampSplit = v => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(25, Math.min(75, Math.round(n))) : 50; };
+  // Side by side on wide maps, stacked on narrow ones.
+  const layoutFor = (width, height) => width >= 600 || width > height * 1.6 ? 'side' : 'bottom';
+
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  const ICONS = {
+    north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
+    start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+    maps: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
+    copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+    full: svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+    close: svg('<path d="M6 6l12 12M18 6 6 18"/>')
+  };
+
+  const CSS = `
+.meridian-sv{position:absolute;z-index:3;display:flex;flex-direction:column;background:#12151f;color:#f2f2f6;font:500 12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),-8px 0 24px rgba(0,0,0,.35);overflow:hidden}
+.meridian-sv *{box-sizing:border-box}
+.meridian-sv[data-layout=side]{right:0;border-radius:12px 0 0 12px}
+.meridian-sv[data-layout=bottom]{left:0;right:0;border-radius:12px 12px 0 0}
+.meridian-sv:fullscreen{border-radius:0}
+.meridian-sv-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px 8px 14px;background:rgba(18,21,31,.96);border-bottom:1px solid rgba(255,255,255,.08)}
+.meridian-sv-title{flex:1 1 150px;min-width:0}
+.meridian-sv-close{flex:none;order:1}
+.meridian-sv-tools{flex:1 0 100%;order:2}
+.meridian-sv-title b{display:block;font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meridian-sv-sub{color:#b9bccb;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meridian-sv-hist{order:3;flex:1 0 100%;color:#d9dbe6;font-size:11px;padding:5px 8px;border-radius:7px;background:rgba(255,207,74,.08);border:1px solid rgba(255,207,74,.18)}
+.meridian-sv-hist:empty{display:none}
+.meridian-sv-tools{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.meridian-sv-btn{height:30px;min-width:30px;padding:0 7px;border:0;border-radius:8px;background:rgba(255,255,255,.07);color:#f2f2f6;font:600 11px system-ui,sans-serif;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap}
+.meridian-sv-btn:hover{background:rgba(255,255,255,.14);color:#ffcf4a}
+.meridian-sv-btn:disabled{opacity:.4;cursor:default;color:#f2f2f6;background:rgba(255,255,255,.07)}
+.meridian-sv-btn svg{width:16px;height:16px}
+.meridian-sv-sep{width:1px;height:18px;background:rgba(255,255,255,.12);margin:0 2px}
+.meridian-sv[data-layout=bottom] .meridian-sv-bar{padding:10px 8px 6px;gap:4px 8px}
+.meridian-sv[data-layout=bottom] .meridian-sv-btn,.meridian-sv[data-layout=bottom] select{height:28px;min-width:28px;padding:0 5px}
+.meridian-sv[data-layout=bottom] .meridian-sv-sep,.meridian-sv[data-layout=bottom] .meridian-sv-unit{display:none}
+.meridian-sv[data-layout=bottom] .meridian-sv-hist{padding:3px 7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meridian-sv select{height:30px;max-width:112px;border:0;border-radius:8px;background:rgba(255,255,255,.07);color:#f2f2f6;font:600 11px system-ui,sans-serif;padding:0 6px;cursor:pointer}
+.meridian-sv select:disabled{cursor:default;opacity:.75}
+.meridian-sv select option{background:#12151f}
+.meridian-sv-view{position:relative;flex:1;min-height:0;background:#0b0d14}
+.meridian-sv-status{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:5px 10px;border-radius:8px;background:rgba(18,21,31,.92);font-size:12px;pointer-events:none;opacity:0;transition:opacity .2s}
+.meridian-sv-status:not(:empty){opacity:1}
+.meridian-sv-handle{position:absolute;z-index:2;background:transparent;touch-action:none}
+.meridian-sv[data-layout=side] .meridian-sv-handle{left:0;top:0;bottom:0;width:10px;cursor:col-resize}
+.meridian-sv[data-layout=bottom] .meridian-sv-handle{left:0;right:0;top:0;height:8px;cursor:row-resize}
+.meridian-sv-handle::after{content:"";position:absolute;border-radius:2px;background:rgba(255,255,255,.28)}
+.meridian-sv[data-layout=side] .meridian-sv-handle::after{left:3px;top:50%;width:4px;height:40px;margin-top:-20px}
+.meridian-sv[data-layout=bottom] .meridian-sv-handle::after{top:2px;left:50%;height:4px;width:40px;margin-left:-20px}
+.meridian-sv-handle:hover::after,.meridian-sv-handle:focus-visible::after{background:#ffcf4a}
+.meridian-sv :focus-visible{outline:2px solid #ffcf4a;outline-offset:1px}
+.meridian-sv:focus{outline:none}
+.meridian-sv-dot{position:absolute;width:0;height:0;pointer-events:none}
+.meridian-sv-dot::before{content:"";position:absolute;left:-7px;top:-7px;width:14px;height:14px;border-radius:50%;background:#ffcf4a;border:2px solid #12151f;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.meridian-sv-dot i{position:absolute;left:-10px;top:-26px;width:20px;height:20px;transform-origin:10px 26px;background:radial-gradient(circle at 50% 100%,rgba(255,207,74,.75),rgba(255,207,74,0) 70%);clip-path:polygon(50% 100%,0 0,100% 0)}
+@media (prefers-reduced-motion:reduce){.meridian-sv-status{transition:none}}
+`;
+
+  function createPanel(opts = {}) {
+    const allowed = opts.allowed || (() => true);
+    const sv = opts.sv || root.MeridianSV;
+    const win = opts.win || (typeof window !== 'undefined' ? window : root);
+    const doc = opts.doc || win.document;
+    const maps = () => win.google?.maps;
+    let state = null;            // {map, host, el, view, pano, listeners, start, origin, marker, opener}
+    let split = 50, splitSet = false;
+    let keyListener = null;
+
+    function ensureStyle() {
+      if (doc.getElementById?.('meridian-sv-style')) return;
+      const style = doc.createElement('style');
+      style.id = 'meridian-sv-style';
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).append(style);
+    }
+
+    function markup() {
+      return `<div class="meridian-sv-bar">
+  <div class="meridian-sv-title"><b data-sv-text="title"></b><div class="meridian-sv-sub" data-sv-text="sub"></div></div>
+  <div class="meridian-sv-tools" role="toolbar" aria-label="Street View controls">
+    <select data-sv="date" aria-label="Coverage date" title="Coverage date"></select>
+    <button type="button" class="meridian-sv-btn" data-sv="back" title="Back 100 m (4)" aria-label="Back 100 metres" aria-keyshortcuts="4">−100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <button type="button" class="meridian-sv-btn" data-sv="forward" title="Forward 100 m (3)" aria-label="Forward 100 metres" aria-keyshortcuts="3">+100<span class="meridian-sv-unit">&nbsp;m</span></button>
+    <span class="meridian-sv-sep" aria-hidden="true"></span>
+    <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
+    <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
+    <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
+  </div>
+  <button type="button" class="meridian-sv-btn meridian-sv-close" data-sv="close" title="Close (Esc)" aria-label="Close Street View" aria-keyshortcuts="Escape">${ICONS.close}</button>
+  <div class="meridian-sv-hist" data-sv-text="history"></div>
+</div>
+<div class="meridian-sv-view"></div>
+<div class="meridian-sv-handle" role="separator" tabindex="0" aria-label="Resize Street View" aria-valuemin="25" aria-valuemax="75"></div>
+<div class="meridian-sv-status" role="status" aria-live="polite"></div>`;
+    }
+    const q = sel => state?.el.querySelector(sel);
+    const setText = (name, text) => { const n = q(`[data-sv-text="${name}"]`); if (n) n.textContent = text || ''; };
+
+    let statusTimer = null;
+    function status(text) {
+      const n = q('.meridian-sv-status');
+      if (!n) return;
+      n.textContent = text;
+      clearTimeout(statusTimer);
+      if (text) statusTimer = setTimeout(() => { if (n.textContent === text) n.textContent = ''; }, 2500);
+    }
+
+    // ---------- layout ----------
+    // GeoGuessr's own buttons may float over the map: keep the panel clear of
+    // whatever is on top near the map's top and bottom edges.
+    function insets(host, side) {
+      const r = host.getBoundingClientRect?.();
+      if (!r || !doc.elementFromPoint) return {top: 0, bottom: 0};
+      const width = side ? r.width * split / 100 : r.width;
+      const xs = [r.right - width + 14, r.right - width / 2, r.right - 14];
+      const foreign = (x, y) => { const e = doc.elementFromPoint(x, y); return e && !host.contains(e); };
+      const band = Math.min(r.height / 3, 160);
+      let top = 0, bottom = 0;
+      for (let d = 2; d < band; d += 8) {
+        if (xs.some(x => foreign(x, r.top + d))) top = d + 8;
+        if (xs.some(x => foreign(x, r.bottom - d))) bottom = d + 8;
+      }
+      return {top: Math.ceil(top), bottom: Math.ceil(bottom)};
+    }
+    function layout() {
+      if (!state) return;
+      const {host, el} = state;
+      const w = host.clientWidth, h = host.clientHeight;
+      const mode = layoutFor(w, h);
+      if (!splitSet) split = mode === 'side' ? 50 : 60;
+      el.dataset.layout = mode;
+      const side = mode === 'side';
+      el.style.visibility = 'hidden';
+      const {top, bottom} = insets(host, side);
+      el.style.visibility = '';
+      const st = el.style;
+      st.top = side ? `${top}px` : '';
+      st.bottom = `${bottom}px`;
+      st.width = side ? `${Math.round(w * split / 100)}px` : '';
+      st.height = side ? '' : `${Math.round((h - top - bottom) * split / 100)}px`;
+      const handle = q('.meridian-sv-handle');
+      handle?.setAttribute('aria-orientation', side ? 'vertical' : 'horizontal');
+      handle?.setAttribute('aria-valuenow', String(split));
+      const ev = maps()?.event;
+      if (state.pano && ev?.trigger) ev.trigger(state.pano, 'resize');
+    }
+    function setSplit(v) {
+      const next = clampSplit(v);
+      splitSet = true;
+      if (next === split) return;
+      split = next;
+      layout();
+    }
+
+    // ---------- the map marker ----------
+    function marker(map) {
+      const M = maps();
+      if (!M?.OverlayView) return null;
+      class Dot extends M.OverlayView {
+        constructor() { super(); this.div = null; this.pos = null; this.heading = 0; }
+        onAdd() {
+          this.div = doc.createElement('div');
+          this.div.className = 'meridian-sv-dot';
+          this.div.innerHTML = '<i></i>';
+          this.getPanes?.()?.overlayLayer?.appendChild(this.div);
+        }
+        draw() {
+          const p = this.pos && this.getProjection?.()?.fromLatLngToDivPixel(this.pos);
+          if (!p || !this.div) return;
+          this.div.style.left = `${p.x}px`;
+          this.div.style.top = `${p.y}px`;
+          const i = this.div.firstChild;
+          if (i?.style) i.style.transform = `rotate(${this.heading}deg)`;
+        }
+        onRemove() { this.div?.remove(); this.div = null; }
+        update(pos, heading) { this.pos = pos; this.heading = heading; this.draw(); }
+      }
+      const dot = new Dot();
+      dot.setMap(map);
+      return dot;
+    }
+
+    // ---------- panorama ----------
+    const pos = () => { const p = state?.pano?.getPosition?.(); return p ? {lat: p.lat(), lng: p.lng()} : null; };
+    const pov = () => state?.pano?.getPov?.() || {heading: 0, pitch: 0};
+    function view() {
+      const p = pos() || {};
+      const v = pov();
+      return {panoId: state?.pano?.getPano?.(), lat: p.lat, lng: p.lng, heading: v.heading, pitch: v.pitch, zoom: state?.pano?.getZoom?.() ?? 1};
+    }
+    function syncLink() {
+      const a = q('[data-sv="maps"]');
+      const url = sv?.mapsUrl?.(view());
+      if (a && url) a.setAttribute('href', url);
+    }
+    function syncMarker() {
+      const p = state?.pano?.getPosition?.();
+      if (p && state.marker) state.marker.update(p, pov().heading || 0);
+    }
+    let dateSerial = 0, historySerial = 0;
+    async function syncPano() {
+      if (!state) return;
+      const id = state.pano.getPano?.();
+      syncLink();
+      syncMarker();
+      const here = pos();
+      const o = state.origin;
+      const away = here && o && Number.isFinite(o.lat) ? sv.distance(o, here) : 0;
+      const serial = ++dateSerial;
+      const info = id ? await sv.byId(id).catch(() => null) : null;
+      if (!state || serial !== dateSerial) return;
+      const dates = info?.times?.length ? info.times : info?.date ? [{panoId: id, date: info.date}] : [];
+      const current = dates.find(d => d.panoId === id)?.date || info?.date;
+      const parts = [current ? sv.formatMonth(current) : '', away > 25 ? `${fmt(away)} from ${o.what || 'the pin'}` : ''];
+      setText('sub', parts.filter(Boolean).join(' · ') || 'Street View');
+      const select = q('[data-sv="date"]');
+      if (select) {
+        const list = dates.some(d => d.panoId === id) || !current ? dates : [{panoId: id, date: current}, ...dates];
+        select.innerHTML = list.length ? list.map(d => `<option value="${esc(d.panoId)}"${d.panoId === id ? ' selected' : ''}>${esc(sv.formatMonth(d.date))}</option>`).join('')
+          : '<option value="">Date unknown</option>';
+        select.disabled = list.length < 2;
+        select.title = list.length < 2 ? 'Only one date here' : `${list.length} dates here`;
+      }
+    }
+    const fmt = m => m < 1000 ? `${Math.round(m)} m` : m < 100000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000).toLocaleString('en-US')} km`;
+
+    function show(target) {
+      if (!state || !target?.panoId) return;
+      state.pano.setPano(target.panoId);
+      if (Number.isFinite(target.heading)) state.pano.setPov({heading: target.heading, pitch: Number(target.pitch) || 0});
+      if (Number.isFinite(target.zoom)) state.pano.setZoom(target.zoom);
+    }
+    let stepping = false;
+    async function step(sign) {
+      const here = pos();
+      if (!here || stepping) return;
+      stepping = true;
+      const heading = pov().heading || 0;
+      const current = state.pano.getPano?.();
+      try {
+        for (const metres of [100, 200]) {
+          const found = await sv.nearest(sv.offset(here, sign * metres, heading), 150);
+          if (!state) return;
+          if (found && found.panoId !== current) {
+            state.pano.setPano(found.panoId);
+            return;
+          }
+        }
+        status(sign > 0 ? 'No Street View ahead' : 'No Street View behind');
+      } finally { stepping = false; }
+    }
+    function act(action) {
+      if (!state) return;
+      if (!allowed()) { close(); return; }
+      if (action === 'close') close();
+      else if (action === 'forward') step(1);
+      else if (action === 'back') step(-1);
+      else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
+      else if (action === 'start') { show(state.start); status('Back at the start'); }
+      else if (action === 'copy') copy();
+      else if (action === 'full') fullscreen();
+    }
+    async function copy() {
+      const url = sv.mapsUrl(view());
+      try { await win.navigator.clipboard.writeText(url); status('Link copied'); }
+      catch { status('Copy failed: use the Maps button'); }
+    }
+    function fullscreen() {
+      const el = state.el;
+      if (doc.fullscreenElement === el) doc.exitFullscreen?.();
+      else el.requestFullscreen?.().catch?.(() => status('Fullscreen unavailable'));
+    }
+
+    function onKey(event) {
+      const action = keyAction(event, !!state);
+      if (!action) return;
+      if (!allowed()) { close(); return; }
+      if (action === 'close' && doc.fullscreenElement === state.el) return; // the browser leaves fullscreen first
+      event.preventDefault();
+      event.stopPropagation();
+      act(action);
+    }
+
+    function build(host) {
+      ensureStyle();
+      const el = doc.createElement('section');
+      el.className = 'meridian-sv';
+      el.setAttribute('aria-label', 'Street View');
+      el.tabIndex = -1;
+      el.innerHTML = markup();
+      const stop = e => e.stopPropagation();
+      for (const type of ['click', 'dblclick', 'mousedown', 'pointerdown', 'wheel', 'contextmenu', 'touchstart', 'keydown']) {
+        el.addEventListener(type, stop, {passive: type === 'wheel' || type === 'touchstart'});
+      }
+      el.addEventListener('click', e => {
+        const t = e.target?.closest?.('[data-sv]');
+        if (!t || t.dataset.sv === 'date' || t.dataset.sv === 'maps') return;
+        act(t.dataset.sv);
+      });
+      el.addEventListener('change', e => {
+        if (e.target?.dataset?.sv !== 'date' || !e.target.value || !state) return;
+        if (!allowed()) { close(); return; }
+        state.pano.setPano(e.target.value);
+      });
+      const handle = el.querySelector('.meridian-sv-handle');
+      handle?.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        handle.setPointerCapture?.(e.pointerId);
+        const move = ev => {
+          const r = host.getBoundingClientRect();
+          setSplit(el.dataset.layout === 'side' ? (r.right - ev.clientX) / r.width * 100 : (r.bottom - ev.clientY) / r.height * 100);
+        };
+        const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); handle.removeEventListener('pointercancel', up); };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+      });
+      handle?.addEventListener('keydown', e => {
+        const grow = el.dataset.layout === 'side' ? {ArrowLeft: 5, ArrowRight: -5} : {ArrowUp: 5, ArrowDown: -5};
+        const next = e.key in grow ? split + grow[e.key] : e.key === 'Home' ? 25 : e.key === 'End' ? 75 : null;
+        if (next == null) return;
+        e.preventDefault();
+        setSplit(next);
+      });
+      return el;
+    }
+
+    // origin: {lat, lng, label, what, history?: Promise<string|null>}
+    function open(map, pano, origin = {}) {
+      if (!pano?.panoId || !allowed()) return false;
+      const M = maps();
+      const host = map?.getDiv?.();
+      if (!host || !M?.StreetViewPanorama) return false;
+      if (state && state.map !== map) close();
+      if (!state) {
+        const el = build(host);
+        host.appendChild(el);
+        const panorama = new M.StreetViewPanorama(el.querySelector('.meridian-sv-view'), {
+          pano: pano.panoId, pov: {heading: Number(pano.heading) || 0, pitch: Number(pano.pitch) || 0}, zoom: Number.isFinite(pano.zoom) ? pano.zoom : 0,
+          visible: true, addressControl: false, fullscreenControl: false, enableCloseButton: false,
+          motionTracking: false, motionTrackingControl: false, showRoadLabels: false, linksControl: true, panControl: false, zoomControl: true
+        });
+        state = {map, host, el, pano: panorama, listeners: [], marker: marker(map), opener: doc.activeElement};
+        for (const [name, fn] of [['pano_changed', syncPano], ['pov_changed', () => { syncLink(); syncMarker(); }], ['position_changed', syncMarker]]) {
+          const l = panorama.addListener?.(name, fn);
+          if (l) state.listeners.push(l);
+        }
+        keyListener = onKey;
+        win.addEventListener('keydown', keyListener, true);
+        const ro = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => layout()) : null;
+        ro?.observe(host);
+        state.resize = ro;
+        layout();
+        el.focus?.({preventScroll: true});
+        opts.onChange?.(true);
+      } else show(pano);
+      state.start = pano;
+      state.origin = origin;
+      setText('title', origin.label || 'Street View');
+      setText('history', '');
+      const serial = ++historySerial;
+      Promise.resolve(origin.history).then(text => { if (state && serial === historySerial && text) setText('history', text); }).catch(() => {});
+      syncPano();
+      return true;
+    }
+
+    function close() {
+      if (!state) return;
+      const s = state;
+      state = null;
+      if (keyListener) win.removeEventListener('keydown', keyListener, true);
+      keyListener = null;
+      try {
+        if (doc.fullscreenElement === s.el) doc.exitFullscreen?.();
+        for (const l of s.listeners) l.remove?.();
+        s.resize?.disconnect();
+        s.marker?.setMap(null);
+        s.pano.setVisible?.(false);
+      } catch {}
+      s.el.remove();
+      if (s.opener?.isConnected && s.opener !== doc.body) s.opener.focus?.({preventScroll: true});
+      opts.onChange?.(false);
+    }
+
+    return {open, close, isOpen: () => !!state, get map() { return state?.map || null; }, layout,
+      get split() { return split; }, setSplit};
+  }
+
+  const api = {createPanel, keyAction, clampSplit, layoutFor};
+  root.MeridianPanel = api;
+  root.createPanel = createPanel;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+(function (root) {
+  'use strict';
+  // Pin peeks: our own OverlayView hit targets at each round's answer and
+  // guess (from the RoundSet, never GeoGuessr's pin DOM). Hover or focus shows
+  // a card; a click opens the Street View panel.
+
+  const finite = p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const fmt = m => !Number.isFinite(m) ? '' : m < 1000 ? `${Math.round(m)} m` : m < 100000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000).toLocaleString('en-US')} km`;
+
+  // On a summary all rounds, on a round result the current round.
+  function peekTargets(roundSet) {
+    const rounds = roundSet?.rounds || [];
+    const shown = roundSet?.current == null ? rounds : rounds.filter((r, i) => i === roundSet.current);
+    const many = rounds.length > 1;
+    const out = [];
+    for (const r of shown) {
+      const prefix = many ? `Round ${r.n} · ` : '';
+      if (finite(r.answer)) out.push({kind: 'answer', round: r, point: r.answer, label: prefix + 'Answer'});
+      if (finite(r.guess)) out.push({kind: 'guess', round: r, point: r.guess, label: prefix + 'Your guess'});
+    }
+    return out;
+  }
+
+  const CSS = `
+.meridian-peek{position:absolute;width:34px;height:34px;margin:-21px 0 0 -17px;padding:0;border:0;border-radius:50%;background:transparent;cursor:pointer;z-index:5}
+.meridian-peek:hover,.meridian-peek:focus-visible{box-shadow:0 0 0 2px rgba(255,207,74,.95),0 0 0 6px rgba(255,207,74,.25)}
+.meridian-peek:focus-visible{outline:none}
+.meridian-peek-card{position:absolute;z-index:10;width:240px;padding:0 0 9px;border-radius:12px;overflow:hidden;background:rgba(18,21,31,.96);color:#f2f2f6;font:500 12px/1.4 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 8px 24px rgba(0,0,0,.4);pointer-events:none;transform:translate(-50%,calc(-100% - 26px))}
+.meridian-peek-card.below{transform:translate(-50%,22px)}
+.meridian-peek-card img{display:block;width:240px;height:120px;object-fit:cover;background:#0b0d14}
+.meridian-peek-card b{display:block;padding:8px 12px 0;font-weight:650;font-size:13px}
+.meridian-peek-card p{margin:2px 12px 0;color:#c9ccd8}
+.meridian-peek-card .meridian-peek-hist{margin-top:6px;padding:5px 8px;border-radius:7px;background:rgba(255,207,74,.08);border:1px solid rgba(255,207,74,.18);color:#e5e6ee;font-size:11px}
+.meridian-peek-card .meridian-peek-hint{margin-top:6px;color:#ffcf4a;font-size:11px;font-weight:600}
+`;
+
+  function createPinPeek(opts = {}) {
+    const sv = opts.sv || root.MeridianSV;
+    const win = opts.win || (typeof window !== 'undefined' ? window : root);
+    const doc = opts.doc || win.document;
+    const allowed = opts.allowed || (() => true);
+    const layers = new Map(); // map -> {overlay, key}
+
+    function ensureStyle() {
+      if (doc.getElementById?.('meridian-peek-style')) return;
+      const style = doc.createElement('style');
+      style.id = 'meridian-peek-style';
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).append(style);
+    }
+
+    // The panorama a target opens: the answer's own pano and view when known.
+    async function resolve(t) {
+      const a = t.point;
+      if (t.kind === 'answer' && a.panoId) {
+        const p = await sv.byId(a.panoId).catch(() => null);
+        if (p) return {...p, heading: Number.isFinite(a.heading) ? a.heading : p.heading, pitch: Number(a.pitch) || 0,
+          zoom: Number.isFinite(a.zoom) ? a.zoom : 0, distance: 0};
+      }
+      return sv.nearest(a);
+    }
+    function origin(t) {
+      const history = t.kind === 'answer' && opts.history ? opts.history(t.point) : null;
+      return {lat: t.point.lat, lng: t.point.lng, label: t.label, what: t.kind === 'answer' ? 'the answer' : 'your guess', history};
+    }
+
+    function cardHtml(t, pano, history) {
+      const lines = [];
+      const r = t.round;
+      if (t.kind === 'answer') {
+        const bits = [Number.isFinite(r.score) ? `${Math.round(r.score).toLocaleString('en-US')} pts` : '', Number.isFinite(r.distance) ? `guess ${fmt(r.distance)} away` : ''];
+        if (bits.some(Boolean)) lines.push(bits.filter(Boolean).join(' · '));
+      }
+      if (pano === undefined) lines.push('Looking for Street View…');
+      else if (!pano) lines.push('No Street View within 250 km');
+      else {
+        const date = sv.formatMonth(pano.date);
+        const where = t.kind === 'guess' ? (pano.distance < 25 ? 'On coverage' : `Nearest coverage ${fmt(pano.distance)} away`) : (pano.distance > 25 ? `Street View ${fmt(pano.distance)} away` : '');
+        const text = [where, date].filter(Boolean).join(' · ');
+        if (text) lines.push(text);
+      }
+      const thumb = pano && sv.thumbUrl(pano);
+      return `${thumb ? `<img alt="" src="${esc(thumb)}">` : ''}<b>${esc(t.label)}</b>${lines.map(l => `<p>${esc(l)}</p>`).join('')}${
+        history ? `<p class="meridian-peek-hist">${esc(history)}</p>` : ''}${pano ? '<p class="meridian-peek-hint">Click to open Street View</p>' : ''}`;
+    }
+
+    function overlayFor(map) {
+      const M = win.google?.maps;
+      if (!M?.OverlayView) return null;
+      class Peeks extends M.OverlayView {
+        constructor() { super(); this.targets = []; this.nodes = []; this.card = null; this.hover = null; }
+        onAdd() {
+          const panes = this.getPanes?.() || {};
+          this.card = doc.createElement('div');
+          this.card.className = 'meridian-peek-card';
+          this.card.setAttribute('role', 'tooltip');
+          this.card.hidden = true;
+          (panes.floatPane || panes.overlayMouseTarget)?.appendChild(this.card);
+          this.pane = panes.overlayMouseTarget || panes.floatPane;
+          this.render();
+        }
+        set(targets) { this.targets = targets; if (this.pane) this.render(); }
+        render() {
+          for (const n of this.nodes) n.remove();
+          this.nodes = this.targets.map((t, i) => {
+            const b = doc.createElement('button');
+            b.type = 'button';
+            b.className = 'meridian-peek';
+            b.dataset.peek = String(i);
+            b.setAttribute('aria-label', `${t.label}: open Street View`);
+            b.setAttribute('aria-describedby', 'meridian-peek-card');
+            M.OverlayView.preventMapHitsAndGesturesFrom?.(b);
+            b.addEventListener('mouseenter', () => this.showCard(i));
+            b.addEventListener('focus', () => this.showCard(i));
+            b.addEventListener('mouseleave', () => this.hideCard(i));
+            b.addEventListener('blur', () => this.hideCard(i));
+            b.addEventListener('keydown', e => e.stopPropagation());
+            b.addEventListener('click', e => { e.stopPropagation(); e.preventDefault?.(); this.openAt(i); });
+            this.pane.appendChild(b);
+            return b;
+          });
+          this.draw();
+        }
+        draw() {
+          const proj = this.getProjection?.();
+          if (!proj) return;
+          this.targets.forEach((t, i) => {
+            const p = proj.fromLatLngToDivPixel(new M.LatLng(t.point.lat, t.point.lng));
+            const n = this.nodes[i];
+            if (p && n) { n.style.left = `${p.x}px`; n.style.top = `${p.y}px`; }
+          });
+          if (this.hover != null) this.place(this.hover);
+        }
+        place(i) {
+          const proj = this.getProjection?.();
+          const t = this.targets[i];
+          if (!proj || !t || !this.card) return;
+          const ll = new M.LatLng(t.point.lat, t.point.lng);
+          const p = proj.fromLatLngToDivPixel(ll);
+          const c = proj.fromLatLngToContainerPixel?.(ll) || p;
+          const div = map.getDiv?.();
+          const width = div?.clientWidth || 1000;
+          const shift = Math.max(128 - c.x, Math.min(0, width - 128 - c.x));
+          this.card.classList.toggle('below', c.y < 230);
+          this.card.style.left = `${p.x + shift}px`;
+          this.card.style.top = `${p.y}px`;
+        }
+        async showCard(i) {
+          if (!allowed()) return;
+          const t = this.targets[i];
+          this.hover = i;
+          this.card.id = 'meridian-peek-card';
+          this.card.hidden = false;
+          this.card.innerHTML = cardHtml(t, undefined);
+          this.place(i);
+          const [pano, history] = await Promise.all([resolve(t).catch(() => null),
+            t.kind === 'answer' && opts.history ? Promise.resolve(opts.history(t.point)).catch(() => null) : null]);
+          if (this.hover !== i || !this.card) return;
+          this.card.innerHTML = cardHtml(t, pano, history);
+          const img = this.card.querySelector('img');
+          img?.addEventListener('error', () => img.remove());
+        }
+        hideCard(i) {
+          if (this.hover !== i || !this.card) return;
+          this.hover = null;
+          this.card.hidden = true;
+        }
+        async openAt(i) {
+          const t = this.targets[i];
+          if (!t || !allowed()) return;
+          const pano = await resolve(t).catch(() => null);
+          if (!allowed() || !layers.has(map)) return;
+          if (!pano) { if (this.card) { this.hover = i; this.card.hidden = false; this.card.innerHTML = cardHtml(t, null); this.place(i); } return; }
+          this.hideCard(i);
+          opts.open?.(map, pano, origin(t));
+        }
+        onRemove() {
+          for (const n of this.nodes) n.remove();
+          this.nodes = [];
+          this.card?.remove();
+          this.card = null;
+          this.pane = null;
+        }
+      }
+      const overlay = new Peeks();
+      overlay.setMap(map);
+      return overlay;
+    }
+
+    // Show the targets for this RoundSet on this map (or none).
+    function show(map, roundSet) {
+      const targets = allowed() ? peekTargets(roundSet) : [];
+      const key = JSON.stringify(targets.map(t => [t.kind, t.round.n, t.point.lat, t.point.lng]));
+      let layer = layers.get(map);
+      if (!targets.length) { clear(map); return 0; }
+      if (layer?.key === key) return targets.length;
+      ensureStyle();
+      if (!layer) {
+        const overlay = overlayFor(map);
+        if (!overlay) return 0;
+        layer = {overlay};
+        layers.set(map, layer);
+      }
+      layer.key = key;
+      layer.overlay.set(targets);
+      return targets.length;
+    }
+    function clear(map) {
+      const layer = layers.get(map);
+      if (!layer) return;
+      layers.delete(map);
+      try { layer.overlay.setMap(null); } catch {}
+    }
+    return {show, clear, origin};
+  }
+
+  const api = {createPinPeek, peekTargets};
+  root.MeridianPinPeek = api;
+  root.createPinPeek = createPinPeek;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+(function (root) {
+  'use strict';
+  // The round chooser on summaries (1–5, All) and the "your history" line.
+  // Uses only our own RoundSet; GeoGuessr's pins and result list stay as they are.
+
+  const finite = p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng);
+  const pointsOf = round => [round?.answer, round?.guess].filter(finite).map(p => ({lat: p.lat, lng: p.lng}));
+
+  // Rounds worth choosing: at least one point on the map.
+  const choosable = roundSet => (roundSet?.rounds || []).filter(r => pointsOf(r).length);
+  // The chooser shows on summaries with more than one round.
+  const showChooser = roundSet => !!roundSet && roundSet.current == null && choosable(roundSet).length > 1;
+
+  // n: a round number, or 'all'.
+  function focusPoints(roundSet, n) {
+    const rounds = n === 'all' ? choosable(roundSet) : choosable(roundSet).filter(r => r.n === n);
+    return rounds.flatMap(pointsOf);
+  }
+
+  function chooserHtml(roundSet, selected) {
+    if (!showChooser(roundSet)) return '';
+    const items = choosable(roundSet).map(r => [r.n, String(r.n), `Round ${r.n}`]);
+    items.push(['all', 'All', 'All rounds']);
+    return `<div class="meridian-layers-rounds" role="group" aria-label="Focus the map on a round">${items.map(([n, text, label]) =>
+      `<button type="button" data-round="${n}" aria-pressed="${selected === n}" aria-label="${label}" title="${label}">${text}</button>`).join('')}</div>`;
+  }
+
+  // Fit the map to a round's guess and answer, through the page's own map.
+  function focus(map, roundSet, n, maps = root.google?.maps) {
+    const points = focusPoints(roundSet, n);
+    if (!points.length || !map) return false;
+    if (points.length === 1 || !maps?.LatLngBounds) {
+      map.panTo?.(points[0]);
+      if ((map.getZoom?.() ?? 0) < 12) map.setZoom?.(12);
+      return true;
+    }
+    const bounds = new maps.LatLngBounds();
+    for (const p of points) bounds.extend(p);
+    map.fitBounds(bounds, {top: 70, right: 50, bottom: 70, left: 50});
+    return true;
+  }
+
+  // "14 of your rounds within 300 km · avg 2,914 · right country 64% · often guessed: BR 6, AR 3"
+  function historyText(near, radiusKm = 300) {
+    if (!near || !Number.isFinite(near.count)) return '';
+    if (near.count === 0) return `None of your rounds within ${radiusKm} km`;
+    const n = v => Math.round(v).toLocaleString('en-US');
+    const parts = [`${n(near.count)} of your rounds within ${radiusKm} km`];
+    if (Number.isFinite(near.avgScore)) parts.push(`avg ${n(near.avgScore)}`);
+    if (Number.isFinite(near.rightCountryPct)) parts.push(`right country ${n(near.rightCountryPct)}%`);
+    const top = (near.topGuessed || []).filter(t => /^[A-Za-z]{2}(-[A-Za-z0-9]+)?$/.test(String(t?.code)) && Number.isFinite(t.n)).slice(0, 3);
+    if (top.length) parts.push('often guessed: ' + top.map(t => `${String(t.code).toUpperCase()} ${t.n}`).join(', '));
+    return parts.join(' · ');
+  }
+
+  const api = {focusPoints, chooserHtml, focus, historyText, showChooser, choosable};
+  root.MeridianRoundFocus = api;
+  root.createRoundFocus = () => api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
 
 // Drawings belong to a result map and never persist between rounds.
 function createRuler(C, attached, getPrefs, drawPanel) {
@@ -1335,36 +2207,62 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   return {get active() { return ruler; }, set: setRuler, addPoint, redrawLines, clearLines};
 }
 
-(() => {
-  "use strict";
-  // Post-guess controls. Duels are restricted to final summaries.
-  // Runs in the page (it needs GeoGuessr's Google maps, caught by
-  // camera-probe.js). Never fetches GeoGuessr's game API and never clicks or
-  // keys anything in the game.
-  // Works with Better Breakdown: controls use "meridian-" names only, and
-  // while the ruler is on <html data-meridian-tool="ruler"> tells it to leave
-  // map clicks alone.
-  const C = globalThis.MeridianMapLayersCore;
-
-  const PREFS_KEY = "meridianPublicLayers";
-  const features = {terrain: "Terrain", ruler: "Ruler", plonkit: "Plonkit"};
-  // Only restore recognised values. Old settings and page storage can be malformed.
-  const opacityOptions = [0, 25, 50, 75, 100]; // 0 selects each layer's original opacity.
+(function (root) {
+  'use strict';
+  // Preferences, pure so they load in Node. 1.x saved {enabled: {terrain,
+  // ruler, plonkit}, elevation, rugged, units, opacity} under the same key.
+  const PREFS_KEY = 'meridianPublicLayers';
+  const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History'};
+  const MAP_TYPES = ['road', 'satellite', 'terrain'];
+  const COVERAGE_OPACITY = [20, 40, 60, 80, 100];
+  const OLD_OPACITY = [25, 50, 75, 100];
   function preferences(saved) {
-    const enabled = Object.fromEntries(Object.keys(features).map(key => [key, saved?.enabled?.[key] !== false]));
+    const s = saved && typeof saved === 'object' ? saved : {};
+    const old = s.enabled && typeof s.enabled === 'object' ? s.enabled : {};
+    const enabled = Object.fromEntries(Object.keys(TOOLS).map(key => [key, old[key] !== false]));
+    if (!('style' in old) && old.terrain === false) enabled.style = false;
+    const v1 = !('mapType' in s);
+    let mapType = MAP_TYPES.includes(s.mapType) ? s.mapType : 'road';
+    if (v1 && s.elevation === true) mapType = 'terrain';
     return {
+      version: 2,
       enabled,
-      elevation: enabled.terrain && saved?.elevation === true,
-      rugged: enabled.terrain && saved?.rugged === true && saved?.elevation !== true,
-      units: saved?.units === "imperial" ? "imperial" : "metric",
-      opacity: opacityOptions.includes(saved?.opacity) ? saved.opacity : 0
+      mapType: enabled.style ? mapType : 'road',
+      rugged: enabled.style && s.rugged === true && !(v1 && s.elevation === true),
+      ruggedOpacity: OLD_OPACITY.includes(s.ruggedOpacity) ? s.ruggedOpacity : v1 && OLD_OPACITY.includes(s.opacity) ? s.opacity : 0,
+      coverage: enabled.coverage && s.coverage === true,
+      coverageOpacity: COVERAGE_OPACITY.includes(s.coverageOpacity) ? s.coverageOpacity : 80,
+      units: s.units === 'imperial' ? 'imperial' : 'metric'
     };
   }
-  let prefs = preferences(), temporary = false;
+  const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
+  // Map clicks with coverage on search a radius that matches the zoom.
+  const clickRadius = metresPerPixel => Math.round(Math.max(50, Math.min(250000, metresPerPixel * 40)));
+  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, preferences, nextMapType, clickRadius};
+  root.MeridianPrefs = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+(() => {
+  "use strict";
+  // Post-guess tools in one toolbar. Duels: final summary only. Never
+  // fetches GeoGuessr's game API, never clicks or keys anything in the game.
+  // The toolbar sits in the map's own LEFT_TOP control slot, so Google lays it
+  // out without overlaps. Better Breakdown: names start with "meridian-",
+  // the toolbar moves beside its buttons, and <html data-meridian-tool>
+  // says "ruler" or "coverage" while those take map clicks.
+  if (typeof document === "undefined" || !globalThis.MeridianMapLayersCore) return;
+  const C = globalThis.MeridianMapLayersCore;
+  const P = globalThis.MeridianPrefs;
+  const SV = globalThis.MeridianSV;
+  const F = globalThis.MeridianRoundFocus;
+  const {PREFS_KEY, TOOLS, COVERAGE_OPACITY} = P;
+
+  let prefs = P.preferences(), temporary = false;
   try {
     const saved = localStorage.getItem(PREFS_KEY);
     if (saved) {
-      try { prefs = preferences(JSON.parse(saved)); } catch {} // Ignore invalid JSON.
+      try { prefs = P.preferences(JSON.parse(saved)); } catch {} // Ignore invalid JSON.
     }
   } catch { temporary = true; }
   function savePrefs() {
@@ -1372,15 +2270,42 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     catch { temporary = true; }
   }
 
-  const attached = new Map();     // map -> {control, listeners: []}
-  const terrain = createTerrain(C);
+  const attached = new Map();     // map -> entry
+  const terrain = typeof createTerrain === "function" ? createTerrain(C) : null;
+  const mapStyle = typeof globalThis.createMapStyle === "function" ? globalThis.createMapStyle(C, terrain) : null;
+  const historyNear = typeof globalThis.createHistoryNear === "function" ? globalThis.createHistoryNear() : null;
   const ruler = createRuler(C, attached, () => prefs, drawPanel);
-  let round = null;
   const allowed = () => C.layersAllowed(location.pathname, pageState());
-  const syncAnswer = observeResults(allowed, answer => {
-    round = answer;
+  const panel = typeof globalThis.createPanel === "function" && SV ? globalThis.createPanel({allowed, sv: SV,
+    onChange: () => { for (const e of attached.values()) fit(e); }}) : null;
+  const peeks = typeof globalThis.createPinPeek === "function" && SV ? globalThis.createPinPeek({sv: SV, allowed, history: historyFor,
+    open: (map, pano, origin) => panel?.open(map, pano, origin)}) : null;
+
+  // ---------- rounds ----------
+  // Track A's observeResults(allowed, onRounds) gives a RoundSet. A 1.x
+  // results.js gives {actual: country}: keep its country for Plonkit.
+  let rounds = null;
+  const toRoundSet = v => !v ? null : Array.isArray(v.rounds) ? v
+    : typeof v.actual === "string" ? {key: "", kind: "game", current: 0, rounds: [{n: 1, answer: {country: v.actual}, guess: null, score: null, distance: null}]} : null;
+  const syncRounds = typeof observeResults === "function" ? observeResults(allowed, value => {
+    const next = toRoundSet(value);
+    if (next?.key !== rounds?.key) { historyCache.clear(); for (const e of attached.values()) e.focusRound = null; }
+    rounds = next;
     if (allowed()) refreshAll();
-  }, () => prefs.enabled.plonkit);
+  }, () => Object.values(prefs.enabled).some(Boolean)) : () => {};
+
+  // "Your history near here" from Meridian Stats, when it is installed.
+  const historyCache = new Map();
+  function historyFor(point) {
+    if (!historyNear || !prefs.enabled.history || !point || !Number.isFinite(point.lat)) return null;
+    const key = point.lat.toFixed(4) + "," + point.lng.toFixed(4);
+    if (!historyCache.has(key)) {
+      historyCache.set(key, Promise.resolve().then(() => historyNear.available())
+        .then(ok => ok ? historyNear.near({lat: point.lat, lng: point.lng}, 300) : null)
+        .then(near => near ? F.historyText(near, 300) : null).catch(() => null));
+    }
+    return historyCache.get(key);
+  }
 
   // ---------- page state ----------
   const visible = el => { if (!el?.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
@@ -1403,68 +2328,109 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     return out;
   }
 
-  // Keep the terrain canvas in place when only the opacity changes.
-  function applyOverlays(map, entry) {
-    const mode = prefs.elevation ? "elevation" : prefs.rugged ? "rugged" : null;
-    const opacity = prefs.opacity / 100 || (prefs.rugged ? 0.78 : 0.55);
-    if (entry.mode !== mode) {
-      if (entry.terrain) removeOverlay(map, entry.terrain);
-      entry.mode = mode;
-      entry.terrain = null;
-      if (mode) {
-        const paint = prefs.rugged ? terrain.paintRugged : terrain.paintElevation;
-        entry.terrain = createOverlay("meridian-" + mode, paint, opacity, allowed, () => drawPanel(entry));
-        map.overlayMapTypes.push(entry.terrain);
-      }
-    } else entry.terrain?.setOpacity(opacity);
+  // ---------- applying tools ----------
+  const styleOn = () => !!mapStyle && prefs.enabled.style;
+  const coverageOn = () => !!mapStyle && prefs.enabled.coverage && prefs.coverage;
+  function safely(what, fn) {
+    try { fn(); } catch (e) { console.warn("[Meridian] " + what + ":", e); }
   }
-  function refreshAll() {
-    if (!prefs.elevation && !prefs.rugged) terrain.stop();
+  function applyTools(map, entry, changed = "all") {
     if (!allowed()) return;
-    for (const [map, entry] of attached) { applyOverlays(map, entry); drawPanel(entry); }
+    const all = changed === "all";
+    if (mapStyle) {
+      // Leave GeoGuessr's own road map untouched until a style is chosen.
+      if ((all || changed === "style") && (prefs.mapType !== "road" || entry.styled)) {
+        entry.styled = true;
+        safely("map style", () => mapStyle.setType(map, entry, styleOn() ? prefs.mapType : "road"));
+      }
+      if (all || changed === "coverage") {
+        if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100));
+        entry.coverage = coverageOn();
+      }
+      if (all || changed === "rugged") {
+        const on = styleOn() && prefs.rugged;
+        if (on || entry.rugged) safely("ruggedness", () => mapStyle.setRugged(map, entry, on, prefs.ruggedOpacity / 100 || 0.78));
+        entry.rugged = on;
+      }
+    }
+    if (peeks) {
+      if (prefs.enabled.peek && rounds) safely("pin peeks", () => peeks.show(map, rounds));
+      else peeks.clear(map);
+    }
+  }
+  function syncToolFlag() {
+    const html = document.documentElement;
+    if (ruler.active) return; // ruler.js owns "ruler"
+    if (attached.size && coverageOn()) html.dataset.meridianTool = "coverage";
+    else if (html.dataset.meridianTool === "coverage") delete html.dataset.meridianTool;
+  }
+  function refreshAll(changed = "all") {
+    if (!allowed()) return;
+    for (const [map, entry] of attached) { applyTools(map, entry, changed); drawPanel(entry); }
+    syncToolFlag();
   }
 
   function onMapClick(map, entry, event) {
     if (!allowed() || !attached.has(map)) return;
     const lat = event?.latLng?.lat?.(), lng = event?.latLng?.lng?.();
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    if (ruler.active) ruler.addPoint(map, entry, lat, lng);
+    if (ruler.active) { ruler.addPoint(map, entry, lat, lng); return; }
+    if (!coverageOn() || !panel || !SV) return;
+    const radius = P.clickRadius(C.metresPerPixel(lat, map.getZoom?.() ?? 10));
+    const serial = ++entry.clickSerial;
+    SV.nearest({lat, lng}, radius).then(pano => {
+      if (serial !== entry.clickSerial || !allowed() || !attached.has(map)) return;
+      if (!pano) { note(entry, "No Street View near that spot"); return; }
+      panel.open(map, pano, {lat, lng, label: "Street View", what: "where you clicked"});
+    });
+  }
+  function note(entry, text) {
+    entry.note = text;
+    drawPanel(entry);
+    clearTimeout(entry.noteTimer);
+    entry.noteTimer = setTimeout(() => { if (entry.note === text) { entry.note = ""; if (attached.has(entry.map)) drawPanel(entry); } }, 2500);
   }
 
   // ---------- control ----------
-  // Round toggles in a row like Better Breakdown's (same size, look and
-  // height), placed just right of its three when they are there. Legends and
-  // options show under the row only while their layer is on.
+  // One calm dark row of round buttons; notes and settings show under it.
   const CSS = `
-.meridian-layers{position:absolute;top:16px;left:16px;z-index:9999;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere}
+.meridian-layers{position:relative;margin:10px;z-index:1;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
+.meridian-layers.meridian-free{position:absolute;top:0;left:0;margin:0;z-index:9999}
 .meridian-layers *{box-sizing:border-box}
-.meridian-layers-row{display:flex;flex-wrap:wrap;gap:8px;padding:3px}
-.meridian-layers-tg{width:36px;height:36px;padding:7px;border:0;border-radius:100%;background:rgba(18,21,31,.92);color:#fff;cursor:pointer;opacity:.94;box-shadow:rgba(0,0,0,.3) 0 1px 4px -1px;display:flex;align-items:center;justify-content:center}
-.meridian-layers-tg:hover{opacity:1;color:#ffcf4a}
-.meridian-layers-tg.on{opacity:1;color:#ffcf4a;box-shadow:0 0 0 2px #ffcf4a}
-.meridian-layers-tg.idle{opacity:.65;color:#bbb;cursor:default}
-.meridian-layers-settings select:disabled{opacity:.55}
-a.meridian-layers-tg{text-decoration:none}
-.meridian-layers-tg svg{width:22px;height:22px;display:block}
-.meridian-layers-info{width:260px;max-width:100%;margin-top:8px;padding:10px 12px;border-radius:10px;background:rgba(18,21,31,.92);box-shadow:rgba(0,0,0,.3) 0 1px 4px -1px}
+.meridian-layers-row{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
+.meridian-layers-tg{position:relative;width:34px;height:34px;padding:6px;border:0;border-radius:9px;background:transparent;color:#e6e7ee;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none}
+.meridian-layers-tg:hover{background:rgba(255,255,255,.09);color:#ffcf4a}
+.meridian-layers-tg.on{color:#12151f;background:#ffcf4a}
+.meridian-layers-tg.on:hover{background:#ffd866;color:#12151f}
+.meridian-layers-tg.idle{opacity:.4;cursor:default}
+.meridian-layers-tg.idle:hover{background:transparent;color:#e6e7ee}
+.meridian-layers-tg svg{width:20px;height:20px;display:block}
+.meridian-layers-tg[data-style]::after{content:attr(data-style);position:absolute;right:2px;bottom:1px;font:700 8px/1 system-ui,sans-serif;letter-spacing:.02em;opacity:.8}
+.meridian-layers-sep{width:1px;margin:7px 2px;background:rgba(255,255,255,.12)}
+.meridian-layers-info{width:268px;max-width:100%;margin-top:6px;padding:10px 12px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
 .meridian-layers-info:empty{display:none}
-.meridian-layers-info>div+div{margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.12)}
+.meridian-layers-info>div+div{margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.1)}
 .meridian-layers-info b{font-weight:650;font-size:12px}
-.meridian-layers-legend{height:11px;border-radius:6px;margin:8px 0 4px;box-shadow:inset 0 0 0 1px #ffffff38}
-.meridian-layers-scale{display:flex;justify-content:space-between;font-size:11px;opacity:.9}
-.meridian-layers-info select{background:#2b2842;color:#fff;border:1px solid #57536f;border-radius:6px;font:11px system-ui,sans-serif;padding:1px 3px}
-.meridian-layers-note{font-size:11px;opacity:.9;margin-top:3px}
-.meridian-layers-act{border:1px solid #57536f;background:transparent;color:#fff;border-radius:7px;padding:2px 8px;font:600 11px system-ui,sans-serif;cursor:pointer;margin-left:6px}
+.meridian-layers-legend{height:10px;border-radius:5px;margin:8px 0 4px;box-shadow:inset 0 0 0 1px #ffffff38}
+.meridian-layers-scale{display:flex;justify-content:space-between;font-size:11px;color:#c9ccd8}
+.meridian-layers-note{font-size:11px;color:#b9bccb;margin-top:3px}
+.meridian-layers-act{border:1px solid rgba(255,255,255,.18);background:transparent;color:#f2f2f6;border-radius:8px;padding:3px 9px;font:600 11px system-ui,sans-serif;cursor:pointer;margin-left:6px}
+.meridian-layers-act:hover{border-color:#ffcf4a;color:#ffcf4a}
 .meridian-layers-err{color:#ffb5a8;font-size:12px}
-.meridian-layers :focus-visible{outline:2px solid #fff;outline-offset:2px}
-.meridian-layers-settings label{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;margin:7px 0}
-.meridian-layers-settings select{min-width:105px;padding:4px 6px;font-size:12px}
-.meridian-layers-settings .meridian-layers-act{margin:2px 0;padding:4px 8px}
-.meridian-layers-settings .meridian-layers-note{font-size:11px;opacity:.85}
-.meridian-layers-features{display:grid;grid-template-columns:repeat(auto-fit,minmax(68px,1fr));margin:5px 0 8px;gap:4px}
-.meridian-layers-features label{margin:0;padding:6px 3px;cursor:pointer;justify-content:flex-start;background:#ffffff10;border-radius:5px}
-.meridian-layers-features input{accent-color:#ffcf4a;margin:0;width:14px;height:14px}
-.meridian-layers-act:hover{border-color:#ffcf4a}
+.meridian-layers :focus-visible{outline:2px solid #ffcf4a;outline-offset:1px}
+.meridian-layers-rounds{display:flex;gap:4px;flex-wrap:wrap}
+.meridian-layers-rounds button{min-width:30px;height:28px;padding:0 8px;border:0;border-radius:8px;background:rgba(255,255,255,.07);color:#f2f2f6;font:650 12px system-ui,sans-serif;cursor:pointer}
+.meridian-layers-rounds button:hover{background:rgba(255,255,255,.14);color:#ffcf4a}
+.meridian-layers-rounds button[aria-pressed=true]{background:#ffcf4a;color:#12151f}
+.meridian-layers-settings label{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:8px 0}
+.meridian-layers-settings select{min-width:108px;padding:4px 6px;background:#252a3a;color:#f2f2f6;border:1px solid rgba(255,255,255,.14);border-radius:7px;font:12px system-ui,sans-serif}
+.meridian-layers-settings select:disabled,.meridian-layers-settings input:disabled{opacity:.45}
+.meridian-layers-settings .meridian-layers-act{margin:2px 0;padding:5px 10px}
+.meridian-layers-features{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:6px 0 4px;gap:4px}
+.meridian-layers-features label,.meridian-layers-settings label.meridian-layers-check{margin:0;padding:6px 7px;cursor:pointer;justify-content:flex-start;background:rgba(255,255,255,.05);border-radius:7px;flex-wrap:nowrap}
+.meridian-layers-settings label.meridian-layers-check{margin:8px 0}
+.meridian-layers-settings input{accent-color:#ffcf4a;margin:0;width:14px;height:14px;flex:none}
+@media (pointer:coarse){.meridian-layers-tg{width:40px;height:40px}}
 `;
 
   function ensureStyle() {
@@ -1476,121 +2442,178 @@ a.meridian-layers-tg{text-decoration:none}
   }
 
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-  const svg = body => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
-    elevation: svg('<path d="M2 20 9 7l4 6 2.5-3.5L22 20Z"/><path d="m7.6 9.6 1.4 1.4 1.5-1.6"/>'),
-    rugged: svg('<path d="M2 18l3-6 3 4 3-9 3 7 3-4 5 8"/><path d="M2 21h20"/>'),
-
+    road: svg('<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2Z"/><path d="M9 4v14M15 6v14"/>'),
+    satellite: svg('<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+    terrain: svg('<path d="M2 20 9 7l4 6 2.5-3.5L22 20Z"/><path d="m7.6 9.6 1.4 1.4 1.5-1.6"/>'),
+    coverage: svg('<circle cx="12" cy="5" r="2.4"/><path d="M9.6 17v-4.2l-1-.6V9.6a1.8 1.8 0 0 1 1.8-1.8h3.2a1.8 1.8 0 0 1 1.8 1.8v2.6l-1 .6V17"/><path d="M5.5 17.4C3.9 18 3 18.7 3 19.5 3 21 7 22 12 22s9-1 9-2.5c0-.8-.9-1.5-2.5-2.1"/>'),
     plonkit: svg('<path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H20v15H5.5A1.5 1.5 0 0 0 4 19.5Z"/><path d="M4 19.5A1.5 1.5 0 0 0 5.5 21H20"/><path d="M12 7.2a2.6 2.6 0 0 0-2.6 2.6c0 2 2.6 4.6 2.6 4.6s2.6-2.6 2.6-4.6A2.6 2.6 0 0 0 12 7.2Z"/>'),
-
     settings: svg('<path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>'),
     ruler: svg('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l1.5 1.5M13 7l2 2"/>')
   };
-  const TOGGLES = [
-    ["terrain"], ["ruler", "Ruler: click to measure, double-click ends a line"]
-  ];
-  const isOn = key => key === "ruler" ? ruler.active : prefs.elevation || prefs.rugged;
-  const terrainTitle = () => prefs.elevation ? "Terrain: elevation (click for ruggedness)"
-    : prefs.rugged ? "Terrain: ruggedness (click to turn off)" : "Terrain (click for elevation, again for ruggedness)";
-  function toggleButton([key, title]) {
-    const label = key === "terrain" ? terrainTitle() : title;
-    const icon = key === "terrain" ? ICONS[prefs.rugged ? "rugged" : "elevation"] : ICONS[key];
-    return `<button type="button" class="meridian-layers-tg${isOn(key) ? " on" : ""}" data-toggle="${key}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${isOn(key)}">${icon}</button>`;
+  const TYPE_LABEL = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
+  const styleLabel = type => (mapStyle?.label?.(type)) || TYPE_LABEL[type];
+
+  function button(key, label, on, extra = "") {
+    return `<button type="button" class="meridian-layers-tg${on ? " on" : ""}" data-toggle="${key}" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${ICONS[key]}</button>`;
+  }
+  function styleButton() {
+    const next = P.nextMapType(prefs.mapType);
+    const label = `Map style: ${styleLabel(prefs.mapType)}. Switch to ${styleLabel(next)}`;
+    return `<button type="button" class="meridian-layers-tg" data-toggle="style" title="${esc(label)}" aria-label="${esc(label)}">${ICONS[next]}</button>`;
   }
 
-  function plonkitButton(round) {
+  // The answer country: the chosen round on a summary, else current or last.
+  function answerCountry(entry) {
+    const list = rounds?.rounds || [];
+    const pick = typeof entry.focusRound === "number" ? list.find(r => r.n === entry.focusRound) : list[rounds?.current ?? list.length - 1];
+    return pick?.answer?.country || null;
+  }
+  function plonkitButton(entry) {
     if (!prefs.enabled.plonkit) return "";
-    const link = round && C.plonkitLink(round.actual, round.actualRegion);
+    const country = answerCountry(entry);
+    const link = country && C.plonkitLink(country);
     if (!link) return `<span class="meridian-layers-tg idle" role="link" title="Plonkit needs a confirmed answer country" aria-label="Plonkit unavailable without an answer country" aria-disabled="true">${ICONS.plonkit}</span>`;
-    let name = round.actual;
+    let name = country.toUpperCase();
     try { name = new Intl.DisplayNames(["en"], {type: "region"}).of(name) || name; } catch {}
-
     const title = link.guide ? `Plonkit guide: ${name}` : `Plonkit has no guide for ${name}: opens the guide list`;
     return `<a class="meridian-layers-tg" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}" aria-label="${esc(title)}">${ICONS.plonkit}</a>`;
   }
 
   function settingsPanel() {
-    return `<div class="meridian-layers-settings" role="group" aria-label="Map settings">
+    const has = {style: !!mapStyle, coverage: !!mapStyle, peek: !!peeks, history: !!historyNear};
+    return `<div class="meridian-layers-settings" role="group" aria-label="Map tools settings">
       <b>Show tools</b>
-      <div class="meridian-layers-features">${Object.entries(features).map(([key, label]) =>
-        `<label><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}>${label}</label>`).join("")}</div>
+      <div class="meridian-layers-features">${Object.entries(TOOLS).map(([key, label]) =>
+        `<label><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}>${label}</label>`).join("")}</div>
+      <label>Coverage opacity <select data-coverage-opacity${coverageReady() ? "" : " disabled"}>${COVERAGE_OPACITY.map(v =>
+        `<option value="${v}"${prefs.coverageOpacity === v ? " selected" : ""}>${v}%</option>`).join("")}</select></label>
       <label>Ruler units <select data-units${prefs.enabled.ruler ? "" : " disabled"}>
         <option value="metric"${prefs.units === "metric" ? " selected" : ""}>Metres / km</option>
         <option value="imperial"${prefs.units === "imperial" ? " selected" : ""}>Feet / miles</option>
       </select></label>
-      <label>Terrain opacity <select data-opacity${prefs.enabled.terrain ? "" : " disabled"}>${opacityOptions.map(value =>
-        `<option value="${value}"${prefs.opacity === value ? " selected" : ""}>${value ? value + "%" : "Auto"}</option>`).join("")}</select></label>
+      <label class="meridian-layers-check"><input type="checkbox" data-rugged${prefs.rugged ? " checked" : ""}${styleOn() ? "" : " disabled"}>Ruggedness overlay</label>
       <button type="button" class="meridian-layers-act" data-reset>Reset settings</button>
       <div class="meridian-layers-note" role="status">${temporary ? "Storage unavailable. Changes last until reload." : "Preferences stay in this browser."}</div>
     </div>`;
   }
+  const coverageReady = () => !!mapStyle && prefs.enabled.coverage;
 
   function drawPanel(entry) {
     const el = entry.control;
-    const info = entry.settings ? [settingsPanel()] : [];
-
-    if (prefs.elevation || prefs.rugged) info.push(terrain.legend(prefs.rugged));
-    if (entry.terrain?.failed) info.push('<div class="meridian-layers-err" role="status">Some terrain tiles could not load. Cycle terrain off and on to retry.</div>');
+    const info = [];
+    const chooser = rounds && F ? F.chooserHtml(rounds, entry.focusRound) : "";
+    if (chooser) info.push(`<div>${chooser}</div>`);
+    if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") info.push('<div class="meridian-layers-note">Google terrain is not available here: showing relief shading.</div>');
+    if (styleOn() && prefs.rugged && terrain) info.push(terrain.legend(true));
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
-    // Restore the same control after redraw, including asynchronous tile/data changes.
+    else if (coverageOn() && panel) info.push('<div class="meridian-layers-note">Click the blue lines for Street View.</div>');
+    if (entry.note) info.push(`<div class="meridian-layers-note" role="status">${esc(entry.note)}</div>`);
+    if (entry.settings) info.push(settingsPanel());
+    // Restore the same control after redraw, including asynchronous changes.
     const active = document.activeElement;
     const focus = active && el.contains(active) ? active : null;
-    el.innerHTML = `<div class="meridian-layers-row" role="group" aria-label="Meridian map tools">${TOGGLES.filter(([key]) => prefs.enabled[key]).map(toggleButton).join("")}${plonkitButton(round)}
-        <button type="button" class="meridian-layers-tg${entry.settings ? " on" : ""}" data-toggle="settings" title="Map settings" aria-label="Map settings" aria-expanded="${!!entry.settings}">${ICONS.settings}</button>
-      </div>
-      <div class="meridian-layers-info">${info.join("")}</div>`;
+    const tools = [
+      styleOn() ? styleButton() : "",
+      mapStyle && prefs.enabled.coverage ? button("coverage", coverageOn() ? "Hide Street View coverage" : "Show Street View coverage", coverageOn(), ` aria-pressed="${coverageOn()}"`) : "",
+      prefs.enabled.ruler ? button("ruler", "Ruler: click to measure, double-click ends a line", ruler.active, ` aria-pressed="${ruler.active}"`) : "",
+      plonkitButton(entry)
+    ].join("");
+    el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
+      button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-opacity", "data-reset"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
+    fit(entry);
   }
 
-  // Line up with Better Breakdown's buttons when they are on this map.
+  // ---------- placement ----------
+  function controlSlot(map) {
+    const pos = window.google?.maps?.ControlPosition?.LEFT_TOP;
+    const slot = pos != null ? map.controls?.[pos] : null;
+    return slot && typeof slot.push === "function" ? slot : null;
+  }
+  function unslot(map, el) {
+    const slot = controlSlot(map);
+    if (!slot) return;
+    for (let i = (slot.getLength?.() ?? 0) - 1; i >= 0; i--) if (slot.getAt(i) === el) slot.removeAt(i);
+  }
+  // Better Breakdown's buttons are not map controls: step beside or below them.
+  function betterBreakdown(div) {
+    const d = div.getBoundingClientRect();
+    return ["#sv-coverage-toggle", "#map-type-toggle", "#path-focus"].map(s => document.querySelector(s)).filter(visible)
+      .map(b => b.getBoundingClientRect())
+      .filter(r => r.left >= d.left - 1 && r.right <= d.right + 1 && r.top >= d.top - 1 && r.bottom <= d.bottom + 1);
+  }
   function place(map, entry) {
     const div = map.getDiv?.();
     if (!div) return;
-    if (entry.control.parentNode !== div) div.appendChild(entry.control);
-    const bb = ["#sv-coverage-toggle", "#map-type-toggle", "#path-focus"].map(s => document.querySelector(s)).filter(visible);
+    const el = entry.control;
+    if (!entry.slotted) {
+      if (el.parentNode !== div) div.appendChild(el);
+    }
     const d = div.getBoundingClientRect();
-    const {width, height} = d;
-    const rects = bb.map(b => b.getBoundingClientRect()).filter(r =>
-      r.left >= d.left - 1 && r.right <= d.right + 1 && r.top >= d.top - 1 && r.bottom <= d.bottom + 1);
-    let top = 16, left = 16, heightLimit = height;
+    const rects = betterBreakdown(div);
+    let top = entry.slotted ? 10 : 16, left = entry.slotted ? 10 : 16;
     if (rects.length) {
       top = Math.round(Math.min(...rects.map(r => r.top)) - d.top - 3);
-      left = Math.ceil(Math.max(...rects.map(r => r.right)) - d.left + 16);
-      if (left + 268 > width) {
+      left = Math.ceil(Math.max(...rects.map(r => r.right)) - d.left + 10);
+      if (left + 220 > d.width) {
         left = 8;
         top = Math.ceil(Math.max(...rects.map(r => r.bottom)) - d.top + 8);
-        if (top + 50 > height) {
-          top = 8;
-          heightLimit = Math.min(...rects.map(r => r.top)) - d.top;
-        }
       }
     }
-    top = Math.max(0, Math.min(top, height - 50));
+    top = Math.max(0, Math.min(top, d.height - 50));
+    const st = el.style;
+    if (entry.slotted) {
+      // Google sets the slot position; our margins only step around Better Breakdown.
+      const m = `${top}px 10px 10px ${left}px`;
+      if (st.margin !== m) st.margin = m;
+    } else {
+      if (st.top !== `${top}px`) st.top = `${top}px`;
+      if (st.left !== `${left}px`) st.left = `${left}px`;
+    }
+    entry.box = {top, left, width: d.width, height: d.height};
+    fit(entry);
+  }
+  function fit(entry) {
+    const b = entry.box;
+    if (!b) return;
     const st = entry.control.style;
-    st.maxWidth = `${width - left - 8}px`;
-    st.maxHeight = `${heightLimit - top - 8}px`;
-    if (st.top !== `${top}px`) st.top = `${top}px`;
-    if (st.left !== `${left}px`) st.left = `${left}px`;
+    // A stacked Street View panel takes the bottom of the map: stay above it.
+    const div = entry.map.getDiv?.();
+    const sv = div?.querySelector?.(".meridian-sv[data-layout=bottom]");
+    const bottom = sv ? sv.getBoundingClientRect().top - div.getBoundingClientRect().top : b.height;
+    const w = `${Math.max(120, b.width - b.left - 10)}px`, h = `${Math.max(80, bottom - b.top - 10)}px`;
+    if (st.maxWidth !== w) st.maxWidth = w;
+    if (st.maxHeight !== h) st.maxHeight = h;
   }
 
+  // ---------- events ----------
   function onControl(entry, event) {
     if (!allowed()) { event.preventDefault(); return; }
-    const t = event.target.closest("[data-toggle],[data-clear],[data-reset]");
+    const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round]");
     if (!t) return;
-
     if (t.matches("[data-reset]")) {
-      prefs = preferences();
+      prefs = P.preferences();
       savePrefs();
+      if (ruler.active) ruler.set(false);
       ruler.redrawLines();
       refreshAll();
       return;
     }
     if (t.matches("[data-clear]")) { for (const e of attached.values()) { ruler.clearLines(e); drawPanel(e); } return; }
+    if (t.matches("[data-round]")) {
+      const n = t.dataset.round === "all" ? "all" : Number(t.dataset.round);
+      entry.focusRound = n;
+      F.focus(entry.map, rounds, n, window.google?.maps);
+      drawPanel(entry);
+      return;
+    }
     const key = t.dataset.toggle;
     if (key === "settings") {
       entry.settings = !entry.settings;
@@ -1598,67 +2621,92 @@ a.meridian-layers-tg{text-decoration:none}
       return;
     }
     if (!prefs.enabled[key]) return;
-    if (key === "ruler") { ruler.set(!ruler.active); return; }
-    if (key !== "terrain") return;
-    Object.assign(prefs, C.nextTerrain(prefs));
-    savePrefs();
-    refreshAll();
+    if (key === "ruler") { ruler.set(!ruler.active); syncToolFlag(); return; }
+    if (key === "style") {
+      prefs.mapType = P.nextMapType(prefs.mapType);
+      savePrefs();
+      refreshAll("style");
+      return;
+    }
+    if (key === "coverage") {
+      prefs.coverage = !prefs.coverage;
+      savePrefs();
+      refreshAll("coverage");
+    }
+  }
+
+  function onChange(target) {
+    if (!allowed()) return;
+    if (target.matches("[data-feature]")) {
+      const key = target.dataset.feature;
+      if (!Object.hasOwn(TOOLS, key)) return;
+      prefs.enabled[key] = target.checked;
+      if (!target.checked) {
+        if (key === "style") { prefs.mapType = "road"; prefs.rugged = false; }
+        if (key === "coverage") prefs.coverage = false;
+        if (key === "ruler") {
+          for (const e of attached.values()) ruler.clearLines(e);
+          if (ruler.active) ruler.set(false);
+        }
+        if (key === "history") historyCache.clear();
+      }
+      savePrefs();
+      refreshAll();
+      return;
+    }
+    if (target.matches("[data-units]")) {
+      prefs.units = target.value === "imperial" ? "imperial" : "metric";
+      savePrefs();
+      ruler.redrawLines();
+      for (const e of attached.values()) drawPanel(e);
+      return;
+    }
+    if (target.matches("[data-coverage-opacity]")) {
+      const value = Number(target.value);
+      if (!COVERAGE_OPACITY.includes(value)) return;
+      prefs.coverageOpacity = value;
+      savePrefs();
+      refreshAll("coverage");
+      return;
+    }
+    if (target.matches("[data-rugged]")) {
+      prefs.rugged = !!target.checked && styleOn();
+      savePrefs();
+      refreshAll("rugged");
+    }
   }
 
   function attach(map) {
     ensureStyle();
     const control = document.createElement("div");
     control.className = "meridian-layers";
-    const entry = {control, listeners: [], lines: [], current: null, cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false};
+    const entry = {map, control, listeners: [], lines: [], current: null, style: {}, clickSerial: 0, note: "", focusRound: null,
+      cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false};
     for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "wheel", "contextmenu", "touchstart"]) {
       control.addEventListener(type, e => e.stopPropagation(), {passive: type === "wheel" || type === "touchstart"});
     }
     control.addEventListener("click", e => onControl(entry, e));
+    // Keys typed in the toolbar never reach GeoGuessr's own shortcuts.
     control.addEventListener("keydown", event => {
       event.stopPropagation();
-      if (event.key === "Escape" && entry.settings && allowed()) {
+      if (event.key === "Escape" && entry.settings && allowed() && !panel?.isOpen()) {
         entry.settings = false;
         drawPanel(entry);
         control.querySelector('[data-toggle="settings"]').focus();
       }
     });
-    control.addEventListener("change", ({target}) => {
-      if (!allowed()) return;
-      const value = Number(target.value);
-      if (target.matches("[data-feature]")) {
-        const key = target.dataset.feature;
-        if (!Object.hasOwn(features, key)) return;
-        prefs.enabled[key] = target.checked;
-        if (!target.checked) {
-          if (key === "terrain") prefs.elevation = prefs.rugged = false;
-          if (key === "ruler") {
-            for (const e of attached.values()) ruler.clearLines(e);
-            if (ruler.active) ruler.set(false);
-          }
-        }
-        savePrefs();
-        refreshAll();
-        return;
-      }
-      if (target.matches("[data-units]")) {
-        prefs.units = target.value === "imperial" ? "imperial" : "metric";
-        savePrefs();
-        ruler.redrawLines();
-        for (const e of attached.values()) drawPanel(e);
-        return;
-      }
-      if (target.matches("[data-opacity]") && opacityOptions.includes(value)) prefs.opacity = value;
-      else return;
-      savePrefs();
-      refreshAll();
-    });
+    control.addEventListener("change", ({target}) => onChange(target));
     entry.listeners.push(map.addListener("click", event => onMapClick(map, entry, event)));
     entry.listeners.push(map.addListener("dblclick", () => { if (ruler.active) entry.current = null; }));
     attached.set(map, entry);
-    place(map, entry);
-    applyOverlays(map, entry);
+    const slot = controlSlot(map);
+    if (slot) { slot.push(control); entry.slotted = true; }
+    else control.classList.add("meridian-free");
     drawPanel(entry);
+    place(map, entry);
+    applyTools(map, entry);
     if (ruler.active) map.setOptions({draggableCursor: "crosshair", disableDoubleClickZoom: true});
+    syncToolFlag();
   }
 
   function detach(map) {
@@ -1666,28 +2714,41 @@ a.meridian-layers-tg{text-decoration:none}
     if (!entry) return;
     attached.delete(map);
     try {
-      if (entry.terrain) removeOverlay(map, entry.terrain);
+      if (panel?.map === map) panel.close();
+      peeks?.clear(map);
+      if (mapStyle) mapStyle.release(map, entry);
+    } catch (e) { console.warn("[Meridian] release:", e); }
+    try {
       for (const l of entry.listeners) l.remove();
       ruler.clearLines(entry);
       map.setOptions({draggableCursor: entry.cursor, disableDoubleClickZoom: entry.dblZoom});
     } catch {}
+    clearTimeout(entry.noteTimer);
+    if (entry.slotted) { try { unslot(map, entry.control); } catch {} }
     entry.control.remove();
-    if (!attached.size) terrain.stop();
+    if (!attached.size) { terrain?.stop(); syncToolFlag(); }
   }
 
   // ---------- follow the page ----------
   function followPage() {
-    syncAnswer();
+    syncRounds();
     if (!attached.size && !window.google?.maps?.ControlPosition) return;
-    const maps = allowed() ? resultMaps() : [];
+    const ok = allowed();
+    if (!ok && panel?.isOpen()) panel.close();
+    const maps = ok ? resultMaps() : [];
     for (const map of [...attached.keys()]) if (!maps.includes(map)) detach(map);
     if (!attached.size && ruler.active) ruler.set(false);
-    for (const map of maps) if (!attached.has(map)) { try { attach(map); } catch (e) { detach(map); console.warn("[Meridian] Map layers:", e); } }
-    for (const [map, entry] of attached) place(map, entry);
+    for (const map of maps) if (!attached.has(map)) { try { attach(map); } catch (e) { detach(map); console.warn("[Meridian] Map tools:", e); } }
+    for (const [map, entry] of attached) {
+      place(map, entry);
+      // Track B reports relief shading after the map settles.
+      const relief = !!entry.style?.relief;
+      if (relief !== !!entry.shownRelief) { entry.shownRelief = relief; drawPanel(entry); }
+    }
   }
   // Remove active tools before the browser paints a transition back to play.
   new MutationObserver(() => {
-    if (attached.size && !allowed()) followPage();
+    if ((attached.size || panel?.isOpen()) && !allowed()) followPage();
   }).observe(document, {childList: true, subtree: true, attributes: true,
     attributeFilter: ["data-qa", "hidden", "class", "style"]});
   setInterval(followPage, 300);

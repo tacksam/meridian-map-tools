@@ -16,39 +16,60 @@ test('checked-in userscript matches source and has install metadata', () => {
   assert.match(header, /@run-at +document-start/);
 });
 
-function page(storage = new Map()) {
-  const state = {playing: true, result: false, calls: 0, reads: 0, listeners: 0};
-  const div = {
-    isConnected: true,
-    getBoundingClientRect: () => ({width: 800, height: 500, left: 0, top: 0, right: 800, bottom: 500}),
-    appendChild(el) { state.panel = el; el.parentNode = div; }
-  };
-  const bb = {...div, getBoundingClientRect: () => ({width: 50, height: 40, left: 10, top: 40, right: 60, bottom: 80})};
+// A small page: GeoGuessr's result marker, one result map and a DOM just big
+// enough for the toolbar. The real bundle runs in it.
+function page(storage = new Map(), {controls = true} = {}) {
+  const state = {playing: true, result: false, calls: 0, reads: 0, listeners: 0, bb: false};
+  class El {
+    constructor(tag) { this.tagName = String(tag).toUpperCase(); this.style = {}; this.dataset = {}; this.on = {}; this.kids = []; this.classes = new Set(); this.innerHTML = ''; this.isConnected = true; }
+    get classList() { const c = this.classes; return {add: k => c.add(k), remove: k => c.delete(k), contains: k => c.has(k), toggle: (k, on) => on ? c.add(k) : c.delete(k)}; }
+    addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
+    removeEventListener(type, fn) { this.on[type] = (this.on[type] || []).filter(f => f !== fn); }
+    fire(type, ev) { for (const fn of this.on[type] || []) fn({stopPropagation() {}, preventDefault() {}, ...ev}); }
+    appendChild(el) { el.parentNode = this; this.kids.push(el); return el; }
+    append(el) { this.appendChild(el); }
+    remove() { if (this.parentNode?.kids) this.parentNode.kids = this.parentNode.kids.filter(k => k !== this); this.parentNode = null; }
+    querySelector(selector) { return selector.startsWith(".meridian-sv") ? null : {focus() { state.focus = selector; }}; }
+    querySelectorAll() { return []; }
+    contains() { return false; }
+    setAttribute() {}
+    getBoundingClientRect() { return {width: 0, height: 0}; }
+  }
+  const div = new El('div');
+  div.clientWidth = 800; div.clientHeight = 500;
+  div.getBoundingClientRect = () => ({width: 800, height: 500, left: 0, top: 0, right: 800, bottom: 500});
+  const bb = {isConnected: true, getBoundingClientRect: () => ({width: 50, height: 40, left: 10, top: 40, right: 60, bottom: 80})};
   const document = {
     documentElement: {dataset: {}},
+    head: new El('head'),
+    activeElement: null,
     querySelector(s) {
-      if (s === '#path-focus') return bb;
+      if (s === '#path-focus' && state.bb) return bb;
       if (state.result && s.includes('result-view-top')) return div;
     },
     querySelectorAll: () => state.playing ? [div] : [],
     getElementById: () => true,
-    createElement: () => ({style: {}, addEventListener(type, fn) { this[type] = fn; },
-      querySelector(selector) { return {focus() { state.focus = selector; }}; },
-      remove() { state.panel = null; }})
+    createElement: tag => new El(tag)
   };
+  const slot = [];
+  const lt = {push: el => { el.parentNode = lt; slot.push(el); }, getLength: () => slot.length, getAt: i => slot[i], removeAt: i => slot.splice(i, 1),
+    kids: slot};
   const overlays = [];
   class FakeMap {
+    constructor() { if (controls) { this.controls = []; this.controls[1] = lt; } }
     getDiv() { return div; }
     get() {}
     setOptions() {}
     getZoom() { return 16; }
+    getMapTypeId() { return 'roadmap'; }
+    setMapTypeId() {}
     addListener(type, fn) { this[type] = fn; state.listeners++; return {remove() { state.listeners--; }}; }
     overlayMapTypes = {getLength: () => overlays.length, getAt: i => overlays[i],
       removeAt: i => overlays.splice(i, 1), push: item => overlays.push(item)};
   }
   class Drawing { setMap() {} }
   class OverlayView { setMap(map) { if (map) state.label = this.text; } }
-  const maps = {Map: FakeMap, ControlPosition: {}, Size: class {}, LatLng: class {},
+  const maps = {Map: FakeMap, ControlPosition: {LEFT_TOP: 1}, Size: class {}, LatLng: class {},
     Polyline: Drawing, Circle: Drawing, OverlayView};
   const win = {google: {maps}, fetch() {
     state.calls++;
@@ -57,44 +78,52 @@ function page(storage = new Map()) {
   }};
   win.top = win;
   const location = new URL('https://www.geoguessr.com/game/example');
-  vm.runInNewContext(build(), { AbortController, unsafeWindow: win, document, URL, location,
-    setInterval(fn) { state.tick = fn; }, setTimeout() {}, getComputedStyle: () => ({}),
+  vm.runInNewContext(build(), {AbortController, unsafeWindow: win, document, URL, URLSearchParams, location, console,
+    setInterval(fn) { state.tick = fn; }, setTimeout() {}, clearTimeout() {}, getComputedStyle: () => ({}),
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
     fetch: async () => ({ok: false, status: 503}),
     MutationObserver: class { constructor(fn) { state.mutate = fn; } observe() {} }});
   state.map = new maps.Map();
-  state.click = toggle => state.panel.click({target: {closest: () => ({dataset: {toggle}, matches: () => false})}});
-  state.change = (key, value) => state.panel.change({target: {value, matches: s => s === '[data-' + key + ']'}});
-  state.feature = (feature, checked) => state.panel.change({target: {
+  Object.defineProperty(state, 'panel', {get: () => slot[0] || div.kids.find(k => k.className === 'meridian-layers') || null});
+  state.click = toggle => state.panel.fire('click', {target: {closest: () => ({dataset: {toggle}, matches: () => false})}});
+  state.reset = () => state.panel.fire('click', {target: {closest: () => ({matches: s => s === '[data-reset]'})}});
+  state.change = (key, value) => state.panel.fire('change', {target: {value, matches: s => s === '[data-' + key + ']'}});
+  state.feature = (feature, checked) => state.panel.fire('change', {target: {
     matches: s => s === '[data-feature]', dataset: {feature}, checked
   }});
   state.submit = () => win.fetch('/api/v3/games/example', {method: 'POST'});
-  return Object.assign(state, {location, overlays, document});
+  return Object.assign(state, {location, overlays, document, div, slot});
 }
+
+// A classic game response as GeoGuessr sends it: the next round is already there.
+const game = (guesses, rounds) => ({token: 'example', state: 'started', player: {guesses},
+  rounds: rounds.map(([code, lat, lng]) => ({lat, lng, panoId: null, heading: 0, pitch: 0, zoom: 0, countryCode: code}))});
 
 test('the bundle only reads completed results and removes all tools on play', async () => {
   const p = page();
   p.tick();
-  assert.ok(!p.panel);
-  p.data = {player: {guesses: [{countryCode: 'SE'}]}, rounds: [{streakLocationCode: 'au'}, {countryCode: 'DE'}]};
+  assert.equal(p.panel, null);
+  p.data = game([{lat: 1, lng: 2, roundScoreInPoints: 3000, distanceInMeters: 1e5}], [['au', -33, 151], ['DE', 52, 13]]);
   await p.submit();
   assert.equal(p.reads, 0);
   p.playing = false;
   p.result = true;
+  p.bb = true;
   p.tick();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  p.tick();
   assert.equal(p.calls, 1);
   assert.equal(p.reads, 1);
+  assert.equal(p.slot.length, 1, 'the toolbar sits in the map\'s LEFT_TOP controls');
   assert.match(p.panel.innerHTML, /plonkit.net\/australia/);
-  assert.equal(p.panel.style.left, '76px');
-  p.click('terrain');
-  assert.equal(p.overlays.length, 1);
+  assert.doesNotMatch(p.panel.innerHTML, /germany/);
+  assert.equal(p.panel.style.margin, '37px 10px 10px 70px', 'beside Better Breakdown');
   p.click('ruler');
   assert.equal(p.document.documentElement.dataset.meridianTool, 'ruler');
   p.playing = true; // result marker still mounted
   p.mutate();
   assert.equal(p.panel, null);
-  assert.equal(p.overlays.length, 0);
+  assert.equal(p.slot.length, 0);
   assert.equal(p.listeners, 0);
   assert.equal(p.document.documentElement.dataset.meridianTool, undefined);
   p.playing = false;
@@ -103,11 +132,27 @@ test('the bundle only reads completed results and removes all tools on play', as
   assert.doesNotMatch(p.panel.innerHTML, /australia/);
 });
 
+test('without map controls the toolbar is placed in the map div', () => {
+  const p = page(new Map(), {controls: false});
+  p.playing = false;
+  p.result = true;
+  p.tick();
+  assert.equal(p.panel.parentNode, p.div);
+  assert.ok(p.panel.classes.has('meridian-free'));
+  assert.deepEqual([p.panel.style.left, p.panel.style.top], ['16px', '16px']);
+  p.bb = true;
+  p.tick();
+  assert.deepEqual([p.panel.style.left, p.panel.style.top], ['70px', '37px']);
+  p.playing = true;
+  p.mutate();
+  assert.equal(p.div.kids.length, 0);
+});
+
 test('missing guess and duel intermission never reveal a country', async () => {
   const p = page();
   p.playing = false;
   p.result = true;
-  p.data = {player: {guesses: []}, rounds: [{countryCode: 'AU'}]};
+  p.data = game([], [['AU', -33, 151]]);
   await p.submit();
   p.tick();
   await Promise.resolve();
@@ -122,7 +167,7 @@ test('missing guess and duel intermission never reveal a country', async () => {
 
 test('a late response from a previous page cannot label a new result', async () => {
   const p = page();
-  p.data = {player: {guesses: [{}]}, rounds: [{countryCode: 'AU'}]};
+  p.data = game([{lat: 0, lng: 0}], [['AU', -33, 151]]);
   const response = p.submit();
   p.location.pathname = '/game/another';
   p.playing = false;
@@ -133,43 +178,44 @@ test('a late response from a previous page cannot label a new result', async () 
   assert.match(p.panel.innerHTML, /aria-disabled="true"/);
 });
 
-function resultPage(storage) {
-  const p = page(storage);
+function resultPage(storage, options) {
+  const p = page(storage, options);
   p.playing = false;
   p.result = true;
   p.tick();
   return p;
 }
 
-test('map settings persist, apply to existing measurements, and reset locally', () => {
-  const storage = new Map();
+test('1.x settings migrate, persist, apply to existing measurements and reset', () => {
+  const storage = new Map([['meridianPublicLayers', JSON.stringify({enabled: {terrain: true, ruler: true, plonkit: true}, elevation: true, units: 'imperial', opacity: 50})]]);
   const p = resultPage(storage);
   p.click('ruler');
   const pin = lng => p.map.click({latLng: {lat: () => 0, lng: () => lng}});
   pin(0);
   pin(0.001);
-  assert.equal(p.label, '111 m');
+  assert.equal(p.label, '365 ft');
   p.click('settings');
   assert.match(p.panel.innerHTML, /aria-expanded="true"/);
-  p.change('units', 'imperial');
-  assert.equal(p.label, '365 ft');
+  assert.match(p.panel.innerHTML, /value="imperial" selected/);
+  p.change('units', 'metric');
+  assert.equal(p.label, '111 m');
   pin(1);
-  assert.equal(p.label, '69.1 mi');
-  p.click('terrain');
-  p.change('opacity', '50');
+  assert.equal(p.label, '111 km');
   assert.deepEqual([...storage.keys()], ['meridianPublicLayers']);
+  const saved = JSON.parse(storage.get('meridianPublicLayers'));
+  assert.equal(saved.version, 2);
+  assert.equal(saved.mapType, 'terrain');
+  assert.equal(saved.ruggedOpacity, 50);
+  assert.equal(saved.units, 'metric');
   const q = resultPage(storage);
   q.click('settings');
-  assert.match(q.panel.innerHTML, /value="imperial" selected/);
-  const tile = q.overlays[0].getTile({x: 0, y: -1}, 1, q.document);
-  assert.match(tile.style.cssText, /opacity:0.5;/);
-  q.panel.click({target: {closest: () => ({matches: s => s === '[data-reset]'})}});
-  assert.equal(q.overlays.length, 0);
   assert.match(q.panel.innerHTML, /value="metric" selected/);
-  assert.match(q.panel.innerHTML, /value="0" selected>Auto/);
-  q.panel.keydown({key: 'Escape', stopPropagation() {}});
+  q.reset();
+  assert.deepEqual(JSON.parse(storage.get('meridianPublicLayers')).mapType, 'road');
+  assert.match(q.panel.innerHTML, /value="80" selected/);
+  q.panel.fire('keydown', {key: 'Escape'});
   assert.equal(q.focus, '[data-toggle="settings"]');
-  assert.doesNotMatch(q.panel.innerHTML, /data-opacity/);
+  assert.doesNotMatch(q.panel.innerHTML, /data-units/);
 });
 
 test('blocked storage is reported before changing any setting', () => {
@@ -179,30 +225,19 @@ test('blocked storage is reported before changing any setting', () => {
 });
 
 test('invalid preferences are ignored and storage failure leaves controls usable', () => {
-  const storage = {get: () => JSON.stringify({units: 'bad', opacity: -1, elevation: 'false'}),
+  const storage = {get: () => JSON.stringify({units: 'bad', opacity: -1, elevation: 'false', mapType: '<b>', enabled: 7}),
     set() { throw new Error('disabled'); }};
   const p = resultPage(storage);
-  assert.equal(p.overlays.length, 0);
   p.click('settings');
   assert.match(p.panel.innerHTML, /value="metric" selected/);
-  p.change('opacity', '75');
+  p.change('units', 'imperial');
   assert.match(p.panel.innerHTML, /Storage unavailable/);
-  assert.match(p.panel.innerHTML, /value="75" selected/);
+  assert.match(p.panel.innerHTML, /value="imperial" selected/);
   p.playing = true;
-  p.change('opacity', '25');
-  assert.match(p.panel.innerHTML, /value="75" selected/);
+  p.change('units', 'metric');
+  assert.match(p.panel.innerHTML, /value="imperial" selected/);
   p.mutate();
   assert.equal(p.panel, null);
-});
-
-test('failed terrain tiles show a useful message only on their active overlay', async () => {
-  const p = resultPage();
-  p.click('terrain');
-  p.overlays[0].getTile({x: 0, y: 0}, 1, p.document);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.match(p.panel.innerHTML, /terrain tiles could not load/);
-  p.click('terrain');
-  assert.doesNotMatch(p.panel.innerHTML, /terrain tiles could not load/);
 });
 
 test('tools can all be hidden and restored from settings across reloads', async () => {
@@ -210,43 +245,34 @@ test('tools can all be hidden and restored from settings across reloads', async 
   const p = resultPage(storage);
   p.click('ruler');
   p.click('settings');
-  for (const tool of ['ruler', 'terrain', 'plonkit']) p.feature(tool, false);
+  for (const tool of ['style', 'coverage', 'ruler', 'plonkit', 'peek', 'history']) p.feature(tool, false);
   assert.equal(p.document.documentElement.dataset.meridianTool, undefined);
   const q = page(storage);
-  q.data = {player: {guesses: [{}]}, rounds: [{countryCode: 'au'}]};
+  q.data = game([{lat: 0, lng: 0}], [['au', -33, 151]]);
   await q.submit();
   q.playing = false;
   q.result = true;
   q.tick();
-  assert.equal(q.reads, 0);
-  assert.doesNotMatch(q.panel.innerHTML, /data-toggle="(terrain|ruler)"|Plonkit/);
+  assert.equal(q.reads, 0, 'nothing reads results while every tool is hidden');
+  assert.doesNotMatch(q.panel.innerHTML, /data-toggle="(style|coverage|ruler)"|Plonkit/);
   assert.match(q.panel.innerHTML, /data-toggle="settings"/);
   q.click('settings');
-  q.panel.click({target: {closest: () => ({matches: s => s === '[data-reset]'})}});
-  assert.match(q.panel.innerHTML, /data-toggle="terrain"/);
+  q.reset();
   assert.match(q.panel.innerHTML, /data-toggle="ruler"/);
   assert.match(q.panel.innerHTML, /Plonkit unavailable/);
 });
 
-test('opacity changes reuse canvases and releasing a layer preserves other scripts', () => {
-  const p = resultPage();
-  const other = {name: 'other', __meridian: true};
-  p.overlays.push(other);
-  p.click('terrain');
-  const layer = p.overlays[1];
-  const canvas = layer.getTile({x: 0, y: 1}, 2, p.document);
-  p.click('settings');
-  p.change('opacity', '75');
-  assert.equal(p.overlays[1], layer);
-  assert.equal(canvas.style.opacity, '0.75');
-  layer.releaseTile(canvas);
-  p.change('opacity', '25');
-  assert.equal(canvas.style.opacity, '0.75');
-  p.feature('terrain', false);
-  assert.deepEqual(p.overlays, [other]);
-  p.playing = true;
-  p.mutate();
-  assert.deepEqual(p.overlays, [other]);
+test('page text in the toolbar is escaped', async () => {
+  const p = page();
+  p.data = game([{lat: 0, lng: 0}], [['"><img src=x>', -33, 151]]);
+  await p.submit();
+  p.playing = false;
+  p.result = true;
+  p.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  p.tick();
+  assert.doesNotMatch(p.panel.innerHTML, /<img/);
+  assert.match(p.panel.innerHTML, /Plonkit unavailable/);
 });
 
 test('installer contains only the page access grant, no embedded pack, and updates only from its own release', () => {
