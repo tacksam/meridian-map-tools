@@ -496,7 +496,8 @@ async function check() {
     header.dataset.qa = 'perform-guess';
     bar.hidden = true;
     find('#pins').innerHTML = '';
-    await sleep(0);
+    // The page watcher checks once per frame.
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
   };
   function inside(inner, outer, message) {
     const a = inner.getBoundingClientRect(), b = outer.getBoundingClientRect();
@@ -600,19 +601,20 @@ async function check() {
     expect(find(selector).value === value && find(selector) === document.activeElement, 'setting or focus lost: ' + selector);
   };
   select('[data-units]', 'metric');
-  // The coverage slider sits in view while coverage is on.
-  const strength = find('[data-coverage-opacity]');
-  expect(strength && strength.type === 'range', 'coverage slider missing');
-  strength.value = '60';
-  strength.dispatchEvent(new Event('input', {bubbles: true}));
-  expect(find('[data-coverage-opacity]') === strength && /60%/.test(strength.parentNode.textContent), 'slider redrew while dragging');
-  strength.dispatchEvent(new Event('change', {bubbles: true}));
+  // No coverage slider; zoomed far out coverage hides and the panel says so.
+  expect(!find('[data-coverage-opacity]'), 'coverage slider still shown');
+  const zoomBefore = map.getZoom();
+  map.setZoom(3); map._fire('zoom_changed');
+  expect(!find('#coverage.on') && /shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not hidden zoomed out');
+  map.setZoom(Math.max(6, zoomBefore)); map._fire('zoom_changed');
+  expect(find('#coverage.on') && !/shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not back zoomed in');
+  map.setZoom(zoomBefore); map._fire('zoom_changed');
   find('[data-rugged]').click();
   await until(() => tiles.dataset.layer === 'meridian-rugged' && tiles.children.length === 8, 'ruggedness overlay');
   find('[data-rugged]').click();
   expect(!tiles.children.length, 'ruggedness stayed');
   find('[data-feature="coverage"]').click();
-  expect(!find('[data-toggle="coverage"]') && !find('#coverage.on') && !find('[data-coverage-opacity]'), 'hiding coverage');
+  expect(!find('[data-toggle="coverage"]') && !find('#coverage.on'), 'hiding coverage');
   find('[data-feature="coverage"]').click();
   expect(find('[data-toggle="coverage"]') && !find('#coverage.on'), 'restoring coverage left it on');
   find('[data-feature="peek"]').click();

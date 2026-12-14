@@ -51,6 +51,7 @@ class FakeMap {
   }
   getRenderingType() { return this.rendering; }
   getDiv() { return this.div; }
+  getZoom() { return this.zoom ?? 8; }
   addListener(name, fn) {
     if (!this.handlers.has(name)) this.handlers.set(name, new Set());
     this.handlers.get(name).add(fn);
@@ -167,6 +168,18 @@ test('coverage uses the official layer, with opacity where its tiles can take it
   assert.equal(layers[0].map, null);
   assert.equal(entry.style.coverage, false);
   assert.equal(map.div.attrs.size + map.div.props.size, 0);
+  assert.equal(map.listenerCount, 0);
+
+  // Zoomed far out the layer is off the map until the zoom comes back.
+  style.setCoverage(map, entry, true, 1);
+  const layer = layers[layers.length - 1];
+  map.zoom = 3; map.trigger('zoom_changed');
+  assert.equal(layer.map, null);
+  assert.equal(entry.style.coverageHidden, true);
+  map.zoom = 6; map.trigger('zoom_changed');
+  assert.equal(layer.map, map);
+  assert.equal(entry.style.coverageHidden, false);
+  style.setCoverage(map, entry, false);
   assert.equal(map.listenerCount, 0);
 
   // Vector maps draw coverage in WebGL: full strength.

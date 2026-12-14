@@ -8,6 +8,9 @@ function createMapStyle(C, terrain, options = {}) {
   // The bundle is strict; a directive here would clash with the default parameter.
   const allowed = options.allowed || (() => true);
   const onError = options.onError;
+  const onCoverageShown = options.onCoverageShown || (() => {});
+  // Zoomed out further than this, coverage paints whole countries blue.
+  const COVERAGE_MIN_ZOOM = 5;
   const TYPES = {road: "roadmap", satellite: "hybrid", terrain: "terrain"};
   const LABELS = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
   const ORDER = ["road", "satellite", "terrain"];
@@ -123,15 +126,28 @@ function createMapStyle(C, terrain, options = {}) {
       h.coverage = null;
       h.coverageIdle?.remove();
       h.coverageIdle = null;
+      h.coverageZoom?.remove();
+      h.coverageZoom = null;
       clearCoverageCss(map);
-      Object.assign(st, {coverage: false, coverageOpacity: null, coverageFixed: null});
+      Object.assign(st, {coverage: false, coverageOpacity: null, coverageFixed: null, coverageHidden: false});
       return true;
     }
     const Layer = maps()?.StreetViewCoverageLayer;
     if (!Layer) return false;
     if (!h.coverage) {
       h.coverage = new Layer();
-      h.coverage.setMap(map);
+      // Shown only from region zoom in; the panel says so while hidden.
+      const follow = () => {
+        if (!h.coverage) return;
+        const hidden = !(Number(map.getZoom?.()) >= COVERAGE_MIN_ZOOM);
+        if (hidden === st.coverageHidden) return;
+        st.coverageHidden = hidden;
+        h.coverage.setMap(hidden ? null : map);
+        onCoverageShown(map, !hidden);
+      };
+      st.coverageHidden = null;
+      follow();
+      h.coverageZoom = map.addListener?.("zoom_changed", follow) || null;
     }
     const value = Math.min(1, Math.max(0.2, Number(opacity) || 1));
     Object.assign(st, {coverage: true, coverageOpacity: value});
@@ -176,6 +192,7 @@ function createMapStyle(C, terrain, options = {}) {
       stopVerify(h);
       for (const listener of h.listeners) listener.remove();
       h.coverageIdle?.remove();
+      h.coverageZoom?.remove();
       // Each step on its own: one failure must not leave the map styled.
       const step = fn => { try { fn(); } catch (e) { console.warn("[Meridian] map style release:", e); } };
       step(() => {

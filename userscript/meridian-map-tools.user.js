@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.0.2
+// @version      2.0.3
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -1189,6 +1189,9 @@ function createMapStyle(C, terrain, options = {}) {
   // The bundle is strict; a directive here would clash with the default parameter.
   const allowed = options.allowed || (() => true);
   const onError = options.onError;
+  const onCoverageShown = options.onCoverageShown || (() => {});
+  // Zoomed out further than this, coverage paints whole countries blue.
+  const COVERAGE_MIN_ZOOM = 5;
   const TYPES = {road: "roadmap", satellite: "hybrid", terrain: "terrain"};
   const LABELS = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
   const ORDER = ["road", "satellite", "terrain"];
@@ -1304,15 +1307,28 @@ function createMapStyle(C, terrain, options = {}) {
       h.coverage = null;
       h.coverageIdle?.remove();
       h.coverageIdle = null;
+      h.coverageZoom?.remove();
+      h.coverageZoom = null;
       clearCoverageCss(map);
-      Object.assign(st, {coverage: false, coverageOpacity: null, coverageFixed: null});
+      Object.assign(st, {coverage: false, coverageOpacity: null, coverageFixed: null, coverageHidden: false});
       return true;
     }
     const Layer = maps()?.StreetViewCoverageLayer;
     if (!Layer) return false;
     if (!h.coverage) {
       h.coverage = new Layer();
-      h.coverage.setMap(map);
+      // Shown only from region zoom in; the panel says so while hidden.
+      const follow = () => {
+        if (!h.coverage) return;
+        const hidden = !(Number(map.getZoom?.()) >= COVERAGE_MIN_ZOOM);
+        if (hidden === st.coverageHidden) return;
+        st.coverageHidden = hidden;
+        h.coverage.setMap(hidden ? null : map);
+        onCoverageShown(map, !hidden);
+      };
+      st.coverageHidden = null;
+      follow();
+      h.coverageZoom = map.addListener?.("zoom_changed", follow) || null;
     }
     const value = Math.min(1, Math.max(0.2, Number(opacity) || 1));
     Object.assign(st, {coverage: true, coverageOpacity: value});
@@ -1357,6 +1373,7 @@ function createMapStyle(C, terrain, options = {}) {
       stopVerify(h);
       for (const listener of h.listeners) listener.remove();
       h.coverageIdle?.remove();
+      h.coverageZoom?.remove();
       // Each step on its own: one failure must not leave the map styled.
       const step = fn => { try { fn(); } catch (e) { console.warn("[Meridian] map style release:", e); } };
       step(() => {
@@ -2470,7 +2487,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
 
   const attached = new Map();     // map -> entry
   const terrain = typeof createTerrain === "function" ? createTerrain(C) : null;
-  const mapStyle = typeof globalThis.createMapStyle === "function" ? globalThis.createMapStyle(C, terrain) : null;
+  const mapStyle = typeof globalThis.createMapStyle === "function" ? globalThis.createMapStyle(C, terrain, {onCoverageShown: map => { const e = attached.get(map); if (e) drawPanel(e); }}) : null;
   const historyNear = typeof globalThis.createHistoryNear === "function" ? globalThis.createHistoryNear() : null;
   const ruler = createRuler(C, attached, () => prefs, drawPanel);
   const allowed = () => C.layersAllowed(location.pathname, pageState());
@@ -2711,11 +2728,11 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") {
       sliders.push(slider("relief-opacity", "Shading", prefs.reliefOpacity, 30));
     }
-    if (coverageOn()) sliders.push(slider("coverage-opacity", "Coverage", prefs.coverageOpacity, 20));
     if (sliders.length) info.push(`<div class="meridian-layers-sliders">${sliders.join("")}</div>`);
     if (styleOn() && prefs.rugged && terrain) info.push(terrain.legend(true));
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
+    else if (coverageOn() && entry.style?.coverageHidden) info.push('<div class="meridian-layers-note">Coverage shows once you zoom in.</div>');
     else if (coverageOn() && panel) info.push('<div class="meridian-layers-note">Click the blue lines for Street View.</div>');
     if (entry.note) info.push(`<div class="meridian-layers-note" role="status">${esc(entry.note)}</div>`);
     if (entry.settings) info.push(settingsPanel());
@@ -2731,7 +2748,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-relief-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -2868,7 +2885,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       for (const e of attached.values()) drawPanel(e);
       return;
     }
-    if (target.matches("[data-coverage-opacity], [data-relief-opacity]")) {
+    if (target.matches("[data-relief-opacity]")) {
       setStrength(target, true);
       return;
     }
@@ -2883,14 +2900,12 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   // drop the drag); the value is saved when the drag ends.
   function setStrength(target, save) {
     const value = Number(target.value);
-    const coverage = target.matches("[data-coverage-opacity]");
-    if (!(coverage ? COVERAGE_OPACITY : P.RELIEF_OPACITY).includes(value)) return;
-    if (coverage) prefs.coverageOpacity = value; else prefs.reliefOpacity = value;
+    if (!P.RELIEF_OPACITY.includes(value)) return;
+    prefs.reliefOpacity = value;
     const out = target.parentNode?.querySelector?.("output");
     if (out) out.textContent = value + "%";
     for (const [map, e] of attached) {
-      if (coverage && coverageOn()) safely("coverage", () => mapStyle?.setCoverage(map, e, true, value / 100));
-      if (!coverage) safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
+      safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
     }
     if (save) savePrefs();
   }
