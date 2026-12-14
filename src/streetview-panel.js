@@ -38,6 +38,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
+    save: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/>'),
     shot: svg('<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>'),
     north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
     start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
@@ -121,6 +122,7 @@
     <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
     <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
     <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
+    <button type="button" class="meridian-sv-btn" data-sv="save" title="Save this view to your locations" aria-label="Save this view">${ICONS.save}</button>
     <button type="button" class="meridian-sv-btn" data-sv="shot" title="Copy screenshot (Shift-click saves it)" aria-label="Copy screenshot">${ICONS.shot}</button>
     <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
     <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
@@ -302,9 +304,18 @@
       else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
       else if (action === 'start') { show(state.start); status('Back at the start'); }
       else if (action === 'copy') copy();
+      else if (action === 'save') save();
       else if (action === 'shot') screenshot(false);
       else if (action === 'shot-save') screenshot(true);
       else if (action === 'full') fullscreen();
+    }
+    // Saves the view on screen, tagged with where the panel was opened from.
+    function save() {
+      if (typeof opts.save !== 'function') { status('Saving unavailable'); return; }
+      const origin = state.origin || {};
+      const tag = origin.what === 'the answer' ? 'answer' : origin.what === 'your guess' ? 'guess' : 'explored';
+      const count = opts.save({...view(), countryCode: origin.country || null, tags: [tag]});
+      status(Number.isFinite(count) ? `Saved (${count})` : 'Save failed');
     }
     async function copy() {
       const url = sv.mapsUrl(view());

@@ -62,7 +62,8 @@
     }
     function origin(t) {
       const history = t.kind === 'answer' && opts.history ? opts.history(t.point) : null;
-      return {lat: t.point.lat, lng: t.point.lng, label: t.label, what: t.kind === 'answer' ? 'the answer' : 'your guess', history};
+      return {lat: t.point.lat, lng: t.point.lng, label: t.label, what: t.kind === 'answer' ? 'the answer' : 'your guess', history,
+        country: t.kind === 'answer' ? t.round.answer?.country || null : null};
     }
 
     function cardHtml(t, pano, history) {

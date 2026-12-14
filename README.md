@@ -23,10 +23,12 @@ The screenshots show the real userscript on a simulated result page in Chrome, w
 | Button | What it does |
 | --- | --- |
 | Map style | Cycles Road → Satellite → Terrain. The icon shows the style you get next. Where Google has no terrain, Map Tools paints its own relief shading instead. |
-| Coverage | Shows Google's Street View coverage (blue lines). Click a line, or anywhere near one, to open the nearest panorama. |
+| Coverage | Shows Google's Street View coverage (blue lines) once you zoom in to a region; Settings changes from which zoom. A slider under the toolbar sets its strength. Click a line, or anywhere near one, to open the nearest panorama. |
 | Ruler | Click points to measure a path; double-click ends a line. While it is on, map clicks belong to the ruler. |
+| Movement path | Shows where you walked in Street View during the round (dashed orange, a dot where you stopped). Only appears when there is a path. |
+| Saved locations | Your saved views, with export for Map Making App. The badge shows how many. |
 | Plonkit | Opens the answer country's Plonkit guide (on a summary: the round you chose). Grey when the answer country is unknown. |
-| Settings | Show or hide each tool, set coverage opacity and ruler units, turn the ruggedness overlay on, or reset. Escape closes it. |
+| Settings | Show or hide each tool, choose from which zoom coverage shows, ruler units, movement recording and the ruggedness overlay, or reset. Escape closes it. |
 
 On a game summary a round chooser (1–5, All) appears under the toolbar and fits the map to that round's guess and answer. It never hides GeoGuessr's own pins.
 
@@ -44,11 +46,21 @@ A split view inside the result map: beside it on wide screens, below it on narro
 | −100 m / +100 m along the way you are facing | 4 / 3 |
 | Face north | N |
 | Back to where you started | |
+| Save this view to your locations | |
+| Copy a screenshot (Shift-click saves a PNG) | |
 | Open in Google Maps, copy that link | |
 | Fullscreen | |
 | Close | Esc |
 
 The keys work only while the panel is open and you are not typing in a field. The panel closes with everything else when the next round starts.
+
+### Movement path
+
+While you play a round, Map Tools notes where GeoGuessr's Street View moves to and draws nothing. After your guess the path appears on the result; on a summary, every round's path (or the chosen round's). The positions stay in this browser tab only. Turn it off in Settings → Record my movement, which also forgets recorded paths. No-move games have no path.
+
+### Saved locations
+
+Press the bookmark in the Street View panel to save the view on screen: position, panorama, direction and zoom, tagged answer, guess or explored. The Saved button lists the latest five and can export them all as `meridian-saved.json` in the GeoGuessr map format (`customCoordinates`), which Map Making App imports, or copy the same JSON. Saved locations stay in this browser.
 
 ### Your history near here
 
@@ -70,7 +82,7 @@ An optional overlay (Settings → Ruggedness overlay) that highlights slopes and
 - **Plonkit** only when you click its button; the guide opens in a new tab.
 - **Google Maps** only when you click the Maps button or paste a copied link.
 
-It reads GeoGuessr's own game response for the round you just finished (no extra game requests; on a Duels summary, one read of your own profile id). It stores only your display preferences, in this browser.
+It reads GeoGuessr's own game response for the round you just finished (no extra game requests; on a Duels summary, one read of your own profile id). It stores your display preferences and saved locations in this browser, and recorded movement paths in the current tab.
 
 ## Troubleshooting
 

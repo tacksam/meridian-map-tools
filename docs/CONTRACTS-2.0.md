@@ -14,7 +14,7 @@ Version 2.0 turns Map Tools into a full post-round review tool: map styles with 
 - **Our own code.** Better Breakdown (MIT) is used for ideas only; copy no code from it.
 - **Licence:** MIT. Terrain from Mapzen/Tilezen Terrarium on AWS.
 - **Generated file:** `userscript/meridian-map-tools.user.js` is generated. Run `npm run build` before committing so the "matches source" test passes. The integrator resolves conflicts in it by rebuilding.
-- **Bundle size:** the 64 KiB limit in `tests/userscript.test.js` is raised to 160 KiB.
+- **Bundle size:** the 64 KiB limit in `tests/userscript.test.js` is raised to 160 KiB, and in 2.1 to 200 KiB (the worker embeds the terrain code a second time).
 
 ## File ownership
 | Track | Owns |

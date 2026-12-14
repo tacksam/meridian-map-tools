@@ -245,7 +245,7 @@ test('tools can all be hidden and restored from settings across reloads', async 
   const p = resultPage(storage);
   p.click('ruler');
   p.click('settings');
-  for (const tool of ['style', 'coverage', 'ruler', 'plonkit', 'peek', 'history']) p.feature(tool, false);
+  for (const tool of ['style', 'coverage', 'ruler', 'plonkit', 'peek', 'history', 'path', 'saved']) p.feature(tool, false);
   assert.equal(p.document.documentElement.dataset.meridianTool, undefined);
   const q = page(storage);
   q.data = game([{lat: 0, lng: 0}], [['au', -33, 151]]);
@@ -287,5 +287,5 @@ test('installer contains only the page access grant, no embedded pack, and updat
     assert.deepEqual(urls, [release]);
   }
   assert.doesNotMatch(script, /GM_xmlhttpRequest|carmeta|carPack|car meta|meridian-cars|MCM1|CC BY-NC|atob\(|base64,/i);
-  assert.ok(Buffer.byteLength(script) < 160 * 1024);
+  assert.ok(Buffer.byteLength(script) < 200 * 1024);
 });

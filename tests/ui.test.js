@@ -13,7 +13,7 @@ test('1.x preferences migrate under the same key', () => {
   assert.equal(v1.rugged, false);
   assert.equal(v1.ruggedOpacity, 50);
   assert.equal(v1.units, 'imperial');
-  assert.deepEqual(v1.enabled, {style: true, coverage: true, ruler: true, plonkit: false, peek: true, history: true});
+  assert.deepEqual(v1.enabled, {style: true, coverage: true, ruler: true, plonkit: false, peek: true, history: true, path: true, saved: true});
   const rugged = P.preferences({rugged: true, opacity: 0});
   assert.equal(rugged.mapType, 'road');
   assert.equal(rugged.rugged, true);

@@ -3,7 +3,7 @@
   // Preferences, pure so they load in Node. 1.x saved {enabled: {terrain,
   // ruler, plonkit}, elevation, rugged, units, opacity} under the same key.
   const PREFS_KEY = 'meridianPublicLayers';
-  const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History'};
+  const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History', path: 'Movement path', saved: 'Saved locations'};
   const MAP_TYPES = ['road', 'satellite', 'terrain'];
   // Slider strengths: whole percentages from 0 to 100.
   const percent = v => Number.isInteger(v) && v >= 0 && v <= 100;
@@ -28,7 +28,9 @@
       coverageOpacity: percent(s.coverageOpacity) ? s.coverageOpacity : 80,
       reliefOpacity: percent(s.reliefOpacity) ? s.reliefOpacity : 100,
       coverageZoom: COVERAGE_ZOOM.includes(s.coverageZoom) ? s.coverageZoom : 8,
-      units: s.units === 'imperial' ? 'imperial' : 'metric'
+      units: s.units === 'imperial' ? 'imperial' : 'metric',
+      recordPath: s.recordPath !== false,
+      showPath: s.showPath !== false
     };
   }
   const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
@@ -73,7 +75,14 @@
   const ruler = createRuler(C, attached, () => prefs, drawPanel);
   const allowed = () => C.layersAllowed(location.pathname, pageState());
   const panel = typeof globalThis.createPanel === "function" && SV ? globalThis.createPanel({allowed, sv: SV,
+    save: location => { if (!saved || !allowed()) return null; const e = saved.add(location); for (const x of attached.values()) drawPanel(x); return e ? saved.count : null; },
     onChange: () => { for (const e of attached.values()) fit(e); }}) : null;
+  // Saved locations and movement paths.
+  const saved = globalThis.MeridianSaved ? globalThis.MeridianSaved.createSaved((() => { try { return localStorage; } catch { return null; } })()) : null;
+  const PATH = globalThis.MeridianPath;
+  const paths = PATH ? PATH.createPathStore({storage: (() => { try { return sessionStorage; } catch { return null; } })(),
+    recording: () => prefs.enabled.path && prefs.recordPath && !allowed()}) : null;
+  if (paths) PATH.watchPanoramas(window, position => paths.record(position));
   const peeks = typeof globalThis.createPinPeek === "function" && SV ? globalThis.createPinPeek({sv: SV, allowed, history: historyFor,
     open: (map, pano, origin) => panel?.open(map, pano, origin)}) : null;
 
@@ -152,6 +161,69 @@
       if (prefs.enabled.peek && rounds) safely("pin peeks", () => peeks.show(map, rounds));
       else peeks.clear(map);
     }
+    if (all || changed === "path") safely("movement path", () => drawPaths(map, entry));
+  }
+
+  // ---------- movement path ----------
+  // The rounds whose paths fit this view: the chosen round on a summary, all
+  // rounds on the final summary, else the round just played.
+  function shownRounds(entry) {
+    const list = rounds?.rounds || [];
+    if (typeof entry.focusRound === "number") return list.filter(r => r.n === entry.focusRound);
+    if (pageState().gameEnd || entry.focusRound === "all") return list;
+    const r = list[rounds?.current ?? list.length - 1];
+    return r ? [r] : [];
+  }
+  const roundPaths = entry => paths && prefs.enabled.path ? shownRounds(entry).map(r => paths.forAnswer(r.answer)).filter(Boolean) : [];
+  function clearPaths(entry) {
+    for (const line of entry.pathLines || []) line.setMap(null);
+    entry.pathLines = [];
+  }
+  function drawPaths(map, entry) {
+    clearPaths(entry);
+    const M = window.google?.maps;
+    if (!prefs.showPath || !M?.Polyline) return;
+    for (const path of roundPaths(entry)) {
+      entry.pathLines.push(new M.Polyline({map, path, clickable: false, zIndex: 5, strokeOpacity: 0,
+        icons: [{icon: {path: "M 0,-1 0,1", strokeColor: "#ff8a1f", strokeOpacity: 1, scale: 3}, offset: "0", repeat: "10px"},
+          {icon: {path: M.SymbolPath?.CIRCLE ?? 0, fillColor: "#ff8a1f", fillOpacity: 1, strokeColor: "#12151f", strokeWeight: 1.5, scale: 5}, offset: "100%"}]}));
+    }
+  }
+
+  // ---------- saved locations ----------
+  function savedPanel(entry) {
+    const list = saved.all().slice(-5).reverse();
+    const when = t => { try { return new Date(t).toLocaleDateString(undefined, {month: "short", day: "numeric"}); } catch { return ""; } };
+    const name = code => { if (!code) return "Unknown country"; try { return new Intl.DisplayNames(["en"], {type: "region"}).of(code.toUpperCase()) || code; } catch { return code.toUpperCase(); } };
+    const rows = list.map(e => `<li><span>${esc(name(e.countryCode))} <i>${esc(e.tags.join(", "))} · ${esc(when(e.savedAt))}</i></span><button type="button" class="meridian-layers-x" data-saved="remove" data-id="${esc(e.id)}" title="Remove" aria-label="Remove ${esc(name(e.countryCode))}">×</button></li>`).join("");
+    const actions = !saved.count ? "" : entry.confirmClear
+      ? `<div class="meridian-layers-confirm">Clear ${saved.count} saved location${saved.count === 1 ? "" : "s"}? <button type="button" class="meridian-layers-act" data-saved="clear-yes">Yes, clear</button><button type="button" class="meridian-layers-act" data-saved="clear-no">No</button></div>`
+      : `<div class="meridian-layers-actions"><button type="button" class="meridian-layers-act" data-saved="export">Export for Map Making App</button><button type="button" class="meridian-layers-act" data-saved="copy">Copy JSON</button><button type="button" class="meridian-layers-act" data-saved="clear">Clear all</button></div>`;
+    return `<div class="meridian-layers-saved"><b>Saved locations (${saved.count})</b>
+      ${saved.count ? `<ul>${rows}</ul>` : '<div class="meridian-layers-note">Open Street View from a pin or the map, then press the bookmark to save the view.</div>'}${actions}</div>`;
+  }
+  function onSaved(entry, t) {
+    const action = t.dataset.saved;
+    if (action === "remove") saved.remove(t.dataset.id);
+    else if (action === "clear") entry.confirmClear = true;
+    else if (action === "clear-no") entry.confirmClear = false;
+    else if (action === "clear-yes") { saved.clear(); entry.confirmClear = false; }
+    else if (action === "export") {
+      const blob = new Blob([JSON.stringify(saved.exportMap(), null, 1)], {type: "application/json"});
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "meridian-saved.json";
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      note(entry, "Saved locations exported");
+      return;
+    } else if (action === "copy") {
+      navigator.clipboard?.writeText(JSON.stringify(saved.exportMap())).then(() => note(entry, "JSON copied"), () => note(entry, "Copy failed: use Export"));
+      return;
+    }
+    for (const e of attached.values()) drawPanel(e);
   }
   function syncToolFlag() {
     const html = document.documentElement;
@@ -215,6 +287,14 @@
 .meridian-layers-slider output{text-align:right;font-variant-numeric:tabular-nums;color:#b9bccb}
 .meridian-layers-act{border:1px solid rgba(255,255,255,.18);background:transparent;color:#f2f2f6;border-radius:8px;padding:3px 9px;font:600 11px system-ui,sans-serif;cursor:pointer;margin-left:6px}
 .meridian-layers-act:hover{border-color:#ffcf4a;color:#ffcf4a}
+.meridian-layers-tg[data-count]:not([data-count=""])::after{content:attr(data-count);position:absolute;right:1px;top:1px;min-width:13px;height:13px;padding:0 3px;border-radius:7px;background:#ff8a1f;color:#12151f;font:700 8px/13px system-ui,sans-serif;text-align:center}
+.meridian-layers-saved ul{list-style:none;margin:6px 0;padding:0;display:grid;gap:3px}
+.meridian-layers-saved li{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 4px 4px 7px;border-radius:7px;background:rgba(255,255,255,.05)}
+.meridian-layers-saved li i{font-style:normal;color:#b9bccb}
+.meridian-layers-x{border:0;background:transparent;color:#b9bccb;font:600 15px/1 system-ui,sans-serif;width:22px;height:22px;border-radius:6px;cursor:pointer;flex:none}
+.meridian-layers-x:hover{background:rgba(255,255,255,.1);color:#ffcf4a}
+.meridian-layers-actions,.meridian-layers-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.meridian-layers-actions .meridian-layers-act,.meridian-layers-confirm .meridian-layers-act{margin:0}
 .meridian-layers-err{color:#ffb5a8;font-size:12px}
 .meridian-layers :focus-visible{outline:2px solid #ffcf4a;outline-offset:1px}
 .meridian-layers-rounds{display:flex;gap:4px;flex-wrap:wrap}
@@ -249,7 +329,9 @@
     coverage: svg('<circle cx="12" cy="5" r="2.4"/><path d="M9.6 17v-4.2l-1-.6V9.6a1.8 1.8 0 0 1 1.8-1.8h3.2a1.8 1.8 0 0 1 1.8 1.8v2.6l-1 .6V17"/><path d="M5.5 17.4C3.9 18 3 18.7 3 19.5 3 21 7 22 12 22s9-1 9-2.5c0-.8-.9-1.5-2.5-2.1"/>'),
     plonkit: svg('<path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H20v15H5.5A1.5 1.5 0 0 0 4 19.5Z"/><path d="M4 19.5A1.5 1.5 0 0 0 5.5 21H20"/><path d="M12 7.2a2.6 2.6 0 0 0-2.6 2.6c0 2 2.6 4.6 2.6 4.6s2.6-2.6 2.6-4.6A2.6 2.6 0 0 0 12 7.2Z"/>'),
     settings: svg('<path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>'),
-    ruler: svg('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l1.5 1.5M13 7l2 2"/>')
+    ruler: svg('<path d="M3 17 17 3l4 4L7 21Z"/><path d="m7 13 2 2M10 10l1.5 1.5M13 7l2 2"/>'),
+    path: svg('<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h6.5a3.5 3.5 0 0 0 0-7h-3a3.5 3.5 0 0 1 0-7H17" stroke-dasharray="2.5 2.5"/>'),
+    saved: svg('<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z"/>')
   };
   const TYPE_LABEL = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
   const styleLabel = type => (mapStyle?.label?.(type)) || TYPE_LABEL[type];
@@ -292,6 +374,7 @@
       </select></label>
       <label>Coverage shows from <select data-coverage-zoom${prefs.enabled.coverage ? "" : " disabled"}>${[[0, "Any zoom"], [6, "Country zoom"], [8, "Region zoom (default)"], [11, "City zoom"]].map(([v, text]) =>
         `<option value="${v}"${prefs.coverageZoom === v ? " selected" : ""}>${text}</option>`).join("")}</select></label>
+      <label class="meridian-layers-check"><input type="checkbox" data-record-path${prefs.recordPath ? " checked" : ""}${prefs.enabled.path && paths ? "" : " disabled"}>Record my movement (stays in this browser)</label>
       <label class="meridian-layers-check"><input type="checkbox" data-rugged${prefs.rugged ? " checked" : ""}${styleOn() ? "" : " disabled"}>Ruggedness overlay</label>
       <button type="button" class="meridian-layers-act" data-reset>Reset settings</button>
       <div class="meridian-layers-note" role="status">${temporary ? "Storage unavailable. Changes last until reload." : "Preferences stay in this browser."}</div>
@@ -319,6 +402,7 @@
     else if (coverageOn() && entry.style?.coverageHidden) info.push('<div class="meridian-layers-note">Coverage shows once you zoom in.</div>');
     else if (coverageOn() && panel) info.push('<div class="meridian-layers-note">Click the blue lines for Street View.</div>');
     if (entry.note) info.push(`<div class="meridian-layers-note" role="status">${esc(entry.note)}</div>`);
+    if (entry.savedOpen && saved && prefs.enabled.saved) info.push(savedPanel(entry));
     if (entry.settings) info.push(settingsPanel());
     // Restore the same control after redraw, including asynchronous changes.
     const active = document.activeElement;
@@ -327,12 +411,14 @@
       styleOn() ? styleButton() : "",
       mapStyle && prefs.enabled.coverage ? button("coverage", coverageOn() ? "Hide Street View coverage" : "Show Street View coverage", coverageOn(), ` aria-pressed="${coverageOn()}"`) : "",
       prefs.enabled.ruler ? button("ruler", "Ruler: click to measure, double-click ends a line", ruler.active, ` aria-pressed="${ruler.active}"`) : "",
+      roundPaths(entry).length ? button("path", prefs.showPath ? "Hide movement path" : "Show movement path", prefs.showPath, ` aria-pressed="${prefs.showPath}"`) : "",
+      saved && prefs.enabled.saved ? button("saved", `Saved locations (${saved.count})`, !!entry.savedOpen, ` aria-expanded="${!!entry.savedOpen}" data-count="${saved.count > 999 ? "999+" : saved.count || ""}"`) : "",
       plonkitButton(entry)
     ].join("");
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -404,8 +490,9 @@
   // ---------- events ----------
   function onControl(entry, event) {
     if (!allowed()) { event.preventDefault(); return; }
-    const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round]");
+    const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round],[data-saved]");
     if (!t) return;
+    if (t.matches("[data-saved]")) { if (saved) onSaved(entry, t); return; }
     if (t.matches("[data-reset]")) {
       prefs = P.preferences();
       savePrefs();
@@ -419,6 +506,7 @@
       const n = t.dataset.round === "all" ? "all" : Number(t.dataset.round);
       entry.focusRound = n;
       F.focus(entry.map, rounds, n, window.google?.maps);
+      safely("movement path", () => drawPaths(entry.map, entry));
       drawPanel(entry);
       return;
     }
@@ -429,6 +517,8 @@
       return;
     }
     if (!prefs.enabled[key]) return;
+    if (key === "saved") { entry.savedOpen = !entry.savedOpen; entry.confirmClear = false; drawPanel(entry); return; }
+    if (key === "path") { prefs.showPath = !prefs.showPath; savePrefs(); refreshAll("path"); return; }
     if (key === "ruler") { ruler.set(!ruler.active); syncToolFlag(); return; }
     if (key === "style") {
       prefs.mapType = P.nextMapType(prefs.mapType);
@@ -457,9 +547,17 @@
           if (ruler.active) ruler.set(false);
         }
         if (key === "history") historyCache.clear();
+        if (key === "path") paths?.clear();
       }
       savePrefs();
       refreshAll();
+      return;
+    }
+    if (target.matches("[data-record-path]")) {
+      prefs.recordPath = !!target.checked;
+      if (!prefs.recordPath) paths?.clear();
+      savePrefs();
+      refreshAll("path");
       return;
     }
     if (target.matches("[data-coverage-zoom]")) {
@@ -549,6 +647,7 @@
     try {
       for (const l of entry.listeners) l.remove();
       ruler.clearLines(entry);
+      clearPaths(entry);
       map.setOptions({draggableCursor: entry.cursor, disableDoubleClickZoom: entry.dblZoom});
     } catch {}
     clearTimeout(entry.noteTimer);
@@ -562,6 +661,7 @@
     syncRounds();
     if (!attached.size && !window.google?.maps?.ControlPosition) return;
     const ok = allowed();
+    if (ok) paths?.pause();
     if (!ok && panel?.isOpen()) panel.close();
     const maps = ok ? resultMaps() : [];
     for (const map of [...attached.keys()]) if (!maps.includes(map)) detach(map);

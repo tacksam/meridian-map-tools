@@ -1,4 +1,5 @@
-// Only keep weak references to map instances. No panorama or camera tracking.
+// Only keep weak references to map instances. (Panorama positions for the
+// movement path are watched in path.js.)
 const resultCandidates = [];
 (() => {
   const seen = new WeakSet();

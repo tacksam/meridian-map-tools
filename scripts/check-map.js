@@ -323,7 +323,7 @@ function fixture() {
     setMap(map) { this.el?.remove(); this.el = null; if (!map) return;
       this.el = document.createElementNS(SVGNS, 'polyline');
       this.el.setAttribute('points', this.o.path.map(p => { const q = toPx(plain(p)); return q.x + ',' + q.y; }).join(' '));
-      this.el.setAttribute('fill', 'none'); this.el.setAttribute('stroke', this.o.strokeColor); this.el.setAttribute('stroke-width', this.o.strokeWeight);
+      this.el.setAttribute('fill', 'none'); this.el.setAttribute('stroke', this.o.strokeColor || this.o.icons?.[0]?.icon?.strokeColor); this.el.setAttribute('stroke-width', this.o.strokeWeight);
       $('drawings').append(this.el); } }
   class Circle { constructor(o) { this.o = o; this.setMap(o.map); }
     setMap(map) { this.el?.remove(); this.el = null; if (!map) return;
@@ -405,7 +405,7 @@ function fixture() {
     }
   }
   window.google = {maps: {Map: ResultMap, ControlPosition: {LEFT_TOP: 1}, Size: class {}, LatLng, LatLngBounds, OverlayView,
-    Polyline, Circle, StreetViewService, StreetViewPanorama, StreetViewCoverageLayer,
+    Polyline, Circle, StreetViewService, StreetViewPanorama, StreetViewCoverageLayer, MVCObject: Events, SymbolPath: {CIRCLE: 0},
     StreetViewPreference: {NEAREST: 'nearest'}, StreetViewSource: {GOOGLE: 'google', OUTDOOR: 'outdoor'},
     event: {trigger: (obj, name, ...args) => obj?._fire?.(name, ...args)}}};
 
@@ -507,6 +507,19 @@ async function check() {
 
   await sleep(400);
   expect(!toolbar() && !find('.meridian-peek'), 'tools during play');
+  // GeoGuessr's own Street View: walk 4 steps from the first answer. The
+  // path is recorded silently and drawn only on the result.
+  const pageView = document.createElement('div');
+  pageView.style.cssText = 'position:fixed;left:-500px;top:0;width:200px;height:120px';
+  document.body.append(pageView);
+  const walker = new google.maps.StreetViewPanorama(pageView, {pano: 'answer-pano', pov: {heading: 0, pitch: 0}});
+  const start = window.toLL(513, 234);
+  for (let i = 0; i < 4; i++) {
+    walker.pos = new google.maps.LatLng(start.lat + i * 2e-4, start.lng + i * 1e-4);
+    walker._fire('position_changed');
+  }
+  const pathLines = () => all('#drawings polyline').filter(l => l.getAttribute('stroke') === '#ff8a1f');
+  expect(!pathLines().length && !find('[data-toggle="path"]'), 'movement path shown during play');
 
   // ---------- a round result ----------
   await showResult(1, false);
@@ -577,6 +590,23 @@ async function check() {
   peeks[0].click();
   await until(() => svPanel() && pano() === 'answer-pano', 'peek click');
   expect(/Answer/.test(find('[data-sv-text="title"]').textContent), 'panel title');
+  // The movement path from play is drawn on the result, with its button.
+  expect(pathLines().length === 1 && find('[data-toggle="path"]').getAttribute('aria-pressed') === 'true', 'movement path on the result');
+  toggle('path');
+  expect(!pathLines().length, 'movement path did not hide');
+  toggle('path');
+  expect(pathLines().length === 1, 'movement path did not come back');
+  // Save the answer view, see it in the list, remove it.
+  find('[data-sv="save"]').click();
+  expect(/Saved \(1\)/.test(svPanel().textContent) && find('[data-toggle="saved"]').dataset.count === '1', 'save from the panel');
+  toggle('saved');
+  expect(all('.meridian-layers-saved li').length === 1 && /Australia/.test(find('.meridian-layers-saved').textContent) && /answer/.test(find('.meridian-layers-saved').textContent), 'saved list');
+  find('[data-saved="clear"]').click();
+  find('[data-saved="clear-no"]').click();
+  expect(all('.meridian-layers-saved li').length === 1, 'clear without confirming');
+  find('[data-saved="remove"]').click();
+  expect(!all('.meridian-layers-saved li').length && find('[data-toggle="saved"]').dataset.count === '', 'remove saved');
+  toggle('saved');
   if (stubbed.includes('src/history-near.js')) await until(() => /often guessed: AU 9, NZ 3/.test(find('[data-sv-text="history"]').textContent), 'panel history');
 
   // The ruler owns map clicks while it is on.
@@ -663,7 +693,7 @@ async function check() {
   await until(() => svPanel(), 'panel before play');
   toggle('ruler');
   await play();
-  expect(!toolbar() && !svPanel() && !find('.meridian-peek') && !find('.meridian-peek-card') && !find('#coverage.on') && !tiles.children.length,
+  expect(!toolbar() && !svPanel() && !find('.meridian-peek') && !find('.meridian-peek-card') && !find('#coverage.on') && !tiles.children.length && !pathLines().length,
     'cleanup on return to play');
   expect(!document.documentElement.dataset.meridianTool && map.getMapTypeId() === 'roadmap', 'map type or flag left behind');
   const callsAfter = window.svCalls;
