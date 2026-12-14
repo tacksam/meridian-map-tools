@@ -5,8 +5,8 @@
   const PREFS_KEY = 'meridianPublicLayers';
   const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History'};
   const MAP_TYPES = ['road', 'satellite', 'terrain'];
-  const COVERAGE_OPACITY = [20, 30, 40, 50, 60, 70, 80, 90, 100];
-  const RELIEF_OPACITY = [30, 40, 50, 60, 70, 80, 90, 100];
+  // Slider strengths: whole percentages from 0 to 100.
+  const percent = v => Number.isInteger(v) && v >= 0 && v <= 100;
   // From which map zoom coverage lines show: 0 always, 6 country, 8 region, 11 city.
   const COVERAGE_ZOOM = [0, 6, 8, 11];
   const OLD_OPACITY = [25, 50, 75, 100];
@@ -25,8 +25,9 @@
       rugged: enabled.style && s.rugged === true && !(v1 && s.elevation === true),
       ruggedOpacity: OLD_OPACITY.includes(s.ruggedOpacity) ? s.ruggedOpacity : v1 && OLD_OPACITY.includes(s.opacity) ? s.opacity : 0,
       coverage: enabled.coverage && s.coverage === true,
-      coverageOpacity: COVERAGE_OPACITY.includes(s.coverageOpacity) ? s.coverageOpacity : 80,
-      reliefOpacity: RELIEF_OPACITY.includes(s.reliefOpacity) ? s.reliefOpacity : 100,
+      coverageOpacity: percent(s.coverageOpacity) ? s.coverageOpacity : 80,
+      coverageVivid: s.coverageVivid !== false,
+      reliefOpacity: percent(s.reliefOpacity) ? s.reliefOpacity : 100,
       coverageZoom: COVERAGE_ZOOM.includes(s.coverageZoom) ? s.coverageZoom : 8,
       units: s.units === 'imperial' ? 'imperial' : 'metric'
     };
@@ -34,7 +35,7 @@
   const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
   // Map clicks with coverage on search a radius that matches the zoom.
   const clickRadius = metresPerPixel => Math.round(Math.max(50, Math.min(250000, metresPerPixel * 40)));
-  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, RELIEF_OPACITY, COVERAGE_ZOOM, preferences, nextMapType, clickRadius};
+  const api = {PREFS_KEY, TOOLS, MAP_TYPES, percent, COVERAGE_ZOOM, preferences, nextMapType, clickRadius};
   root.MeridianPrefs = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -52,7 +53,7 @@
   const P = globalThis.MeridianPrefs;
   const SV = globalThis.MeridianSV;
   const F = globalThis.MeridianRoundFocus;
-  const {PREFS_KEY, TOOLS, COVERAGE_OPACITY} = P;
+  const {PREFS_KEY, TOOLS} = P;
 
   let prefs = P.preferences(), temporary = false;
   try {
@@ -139,7 +140,7 @@
         safely("shading", () => mapStyle.setReliefOpacity?.(map, entry, prefs.reliefOpacity / 100));
       }
       if (all || changed === "coverage") {
-        if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100, prefs.coverageZoom));
+        if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100, prefs.coverageZoom, prefs.coverageVivid));
         entry.coverage = coverageOn();
       }
       if (all || changed === "rugged") {
@@ -292,6 +293,7 @@
       </select></label>
       <label>Coverage shows from <select data-coverage-zoom${prefs.enabled.coverage ? "" : " disabled"}>${[[0, "Any zoom"], [6, "Country zoom"], [8, "Region zoom (default)"], [11, "City zoom"]].map(([v, text]) =>
         `<option value="${v}"${prefs.coverageZoom === v ? " selected" : ""}>${text}</option>`).join("")}</select></label>
+      <label class="meridian-layers-check"><input type="checkbox" data-coverage-vivid${prefs.coverageVivid ? " checked" : ""}${prefs.enabled.coverage ? "" : " disabled"}>Bright blue coverage</label>
       <label class="meridian-layers-check"><input type="checkbox" data-rugged${prefs.rugged ? " checked" : ""}${styleOn() ? "" : " disabled"}>Ruggedness overlay</label>
       <button type="button" class="meridian-layers-act" data-reset>Reset settings</button>
       <div class="meridian-layers-note" role="status">${temporary ? "Storage unavailable. Changes last until reload." : "Preferences stay in this browser."}</div>
@@ -299,8 +301,8 @@
   }
   const coverageReady = () => !!mapStyle && prefs.enabled.coverage;
 
-  const slider = (key, label, value, min) => `<label class="meridian-layers-slider">${label}
-      <input type="range" data-${key} min="${min}" max="100" step="10" value="${value}" aria-label="${label} strength"><output>${value}%</output></label>`;
+  const slider = (key, label, value) => `<label class="meridian-layers-slider">${label}
+      <input type="range" data-${key} min="0" max="100" step="1" value="${value}" aria-label="${label} strength"><output>${value}%</output></label>`;
   function drawPanel(entry) {
     const el = entry.control;
     const info = [];
@@ -309,8 +311,9 @@
     // Strength sliders stay in view while their layer is on.
     const sliders = [];
     if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") {
-      sliders.push(slider("relief-opacity", "Shading", prefs.reliefOpacity, 30));
+      sliders.push(slider("relief-opacity", "Shading", prefs.reliefOpacity));
     }
+    if (coverageOn()) sliders.push(slider("coverage-opacity", "Coverage", prefs.coverageOpacity));
     if (sliders.length) info.push(`<div class="meridian-layers-sliders">${sliders.join("")}</div>`);
     if (styleOn() && prefs.rugged && terrain) info.push(terrain.legend(true));
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
@@ -331,7 +334,7 @@
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-coverage-vivid", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -461,6 +464,12 @@
       refreshAll();
       return;
     }
+    if (target.matches("[data-coverage-vivid]")) {
+      prefs.coverageVivid = !!target.checked;
+      savePrefs();
+      refreshAll("coverage");
+      return;
+    }
     if (target.matches("[data-coverage-zoom]")) {
       const value = Number(target.value);
       if (!P.COVERAGE_ZOOM.includes(value)) return;
@@ -476,7 +485,7 @@
       for (const e of attached.values()) drawPanel(e);
       return;
     }
-    if (target.matches("[data-relief-opacity]")) {
+    if (target.matches("[data-relief-opacity], [data-coverage-opacity]")) {
       setStrength(target, true);
       return;
     }
@@ -491,12 +500,14 @@
   // drop the drag); the value is saved when the drag ends.
   function setStrength(target, save) {
     const value = Number(target.value);
-    if (!P.RELIEF_OPACITY.includes(value)) return;
-    prefs.reliefOpacity = value;
+    if (!P.percent(value)) return;
+    const coverage = target.matches("[data-coverage-opacity]");
+    if (coverage) prefs.coverageOpacity = value; else prefs.reliefOpacity = value;
     const out = target.parentNode?.querySelector?.("output");
     if (out) out.textContent = value + "%";
     for (const [map, e] of attached) {
-      safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
+      if (coverage) { if (coverageOn()) safely("coverage", () => mapStyle?.setCoverage(map, e, true, value / 100, prefs.coverageZoom, prefs.coverageVivid)); }
+      else safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
     }
     if (save) savePrefs();
   }

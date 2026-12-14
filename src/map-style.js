@@ -17,9 +17,10 @@ function createMapStyle(C, terrain, options = {}) {
   const VERIFY_MS = 2500, RUGGED_OPACITY = 0.78;
   const STYLE_ID = "meridian-style-css";
   const COVERAGE_ATTR = "data-meridian-coverage";
-  // Coverage tiles are plain <img> elements on raster maps; vector maps draw
-  // them in WebGL and the layer stays at full strength. Only styles what Google
-  // already loaded: nothing is requested from these URLs.
+  const VIVID_ATTR = "data-meridian-coverage-vivid";
+  // Coverage tiles are plain <img> elements on raster and vector maps alike
+  // (checked on a vector map in Dec 2026). Only styles what Google already
+  // loaded: nothing is requested from these URLs.
   const COVERAGE_IMG = 'img[src*="svv"]';
   const internals = new WeakMap(); // entry -> handles that aren't plain data
 
@@ -105,21 +106,26 @@ function createMapStyle(C, terrain, options = {}) {
     h.timer = setTimeout(() => verify(map, entry), VERIFY_MS);
   }
 
+  // A strength from 0 to 1; anything unreadable is full strength.
+  const unit = v => { const n = Number(v); return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1; };
+
   // ---------- coverage ----------
   function ensureCss() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
     const style = document.createElement("style");
     style.id = STYLE_ID;
-    style.textContent = `[${COVERAGE_ATTR}] ${COVERAGE_IMG}{opacity:var(--meridian-coverage-opacity,1)!important}`;
+    style.textContent = `[${COVERAGE_ATTR}] ${COVERAGE_IMG}{opacity:var(--meridian-coverage-opacity,1)!important}
+[${VIVID_ATTR}] ${COVERAGE_IMG}{filter:saturate(4) brightness(1.05)}`;
     (document.head || document.documentElement).append(style);
   }
   function clearCoverageCss(map) {
     const div = map.getDiv?.();
     div?.removeAttribute?.(COVERAGE_ATTR);
+    div?.removeAttribute?.(VIVID_ATTR);
     div?.style?.removeProperty?.("--meridian-coverage-opacity");
   }
 
-  function setCoverage(map, entry, on, opacity = 1, minZoom = COVERAGE_MIN_ZOOM) {
+  function setCoverage(map, entry, on, opacity = 1, minZoom = COVERAGE_MIN_ZOOM, vivid = false) {
     const [st, h] = parts(map, entry);
     if (!on) {
       h.coverage?.setMap(null);
@@ -134,11 +140,13 @@ function createMapStyle(C, terrain, options = {}) {
     }
     const Layer = maps()?.StreetViewCoverageLayer;
     if (!Layer) return false;
-    h.coverageMin = Number.isFinite(Number(minZoom)) ? Number(minZoom) : COVERAGE_MIN_ZOOM;
+    const min = Number.isFinite(Number(minZoom)) ? Number(minZoom) : COVERAGE_MIN_ZOOM;
+    const minChanged = min !== h.coverageMin;
+    h.coverageMin = min;
     if (h.coverage) {
-      // The cut-off may have changed in settings: look again.
-      st.coverageHidden = null;
-      h.coverageFollow?.();
+      // Only a changed cut-off needs a fresh look; a strength change must not
+      // redraw the panel under a slider that is being dragged.
+      if (minChanged) h.coverageFollow?.();
     } else {
       h.coverage = new Layer();
       // Shown only from the chosen zoom in; the panel says so while hidden.
@@ -154,12 +162,13 @@ function createMapStyle(C, terrain, options = {}) {
       follow();
       h.coverageZoom = map.addListener?.("zoom_changed", follow) || null;
     }
-    const value = Math.min(1, Math.max(0.2, Number(opacity) || 1));
-    Object.assign(st, {coverage: true, coverageOpacity: value});
+    const value = unit(opacity);
+    Object.assign(st, {coverage: true, coverageOpacity: value, coverageVivid: !!vivid});
     const div = map.getDiv?.();
-    if (div?.setAttribute && !vector(map)) {
+    if (div?.setAttribute) {
       ensureCss();
       div.setAttribute(COVERAGE_ATTR, "");
+      if (vivid) div.setAttribute(VIVID_ATTR, ""); else div.removeAttribute?.(VIVID_ATTR);
       div.style.setProperty("--meridian-coverage-opacity", String(value));
       // After the tiles load, tell whether the opacity reached them.
       h.coverageIdle?.remove();
@@ -169,7 +178,6 @@ function createMapStyle(C, terrain, options = {}) {
         if (st.coverage) st.coverageFixed = !div.querySelector?.(COVERAGE_IMG);
       });
     } else {
-      clearCoverageCss(map);
       st.coverageFixed = true;
     }
     return true;
@@ -219,7 +227,7 @@ function createMapStyle(C, terrain, options = {}) {
 
   function setReliefOpacity(map, entry, opacity) {
     const [st, h] = parts(map, entry);
-    st.reliefOpacity = Math.max(0.3, Math.min(1, Number(opacity) || 1));
+    st.reliefOpacity = unit(opacity);
     h.relief?.setOpacity(st.reliefOpacity);
   }
 

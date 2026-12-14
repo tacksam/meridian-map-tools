@@ -602,7 +602,19 @@ async function check() {
   };
   select('[data-units]', 'metric');
   // No coverage slider; zoomed far out coverage hides and the panel says so.
-  expect(!find('[data-coverage-opacity]'), 'coverage slider still shown');
+  // The coverage slider runs 0-100 in single steps and applies while dragging.
+  const strength = find('[data-coverage-opacity]');
+  expect(strength && strength.min === '0' && strength.max === '100' && strength.step === '1', 'coverage slider missing or limited');
+  strength.focus();
+  strength.value = '5';
+  strength.dispatchEvent(new Event('input', {bubbles: true}));
+  expect(find('[data-coverage-opacity]') === strength && /5%/.test(strength.parentNode.textContent)
+    && map.getDiv().style.getPropertyValue('--meridian-coverage-opacity') === '0.05', 'coverage slider did not apply');
+  strength.dispatchEvent(new Event('change', {bubbles: true}));
+  expect(map.getDiv().hasAttribute('data-meridian-coverage-vivid'), 'bright blue coverage not on by default');
+  find('[data-coverage-vivid]').click();
+  expect(!map.getDiv().hasAttribute('data-meridian-coverage-vivid'), 'bright blue coverage did not turn off');
+  find('[data-coverage-vivid]').click();
   const zoomBefore = map.getZoom();
   map.setZoom(3); map._fire('zoom_changed');
   expect(!find('#coverage.on') && /shows once you zoom in/.test(find('.meridian-layers-info').textContent), 'coverage not hidden zoomed out');

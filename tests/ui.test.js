@@ -29,9 +29,13 @@ test('2.0 preferences round-trip and malformed values fall back', () => {
   assert.equal(p.mapType, 'satellite', 'a leftover 1.x elevation flag does not override a 2.0 map type');
   assert.equal(p.rugged, true);
   assert.deepEqual(P.preferences(JSON.parse(JSON.stringify(p))), p);
-  const bad = P.preferences({mapType: 'moon', coverage: 'yes', coverageOpacity: 33, units: 'parsecs', opacity: -1, enabled: 'all'});
+  const bad = P.preferences({mapType: 'moon', coverage: 'yes', coverageOpacity: 33.5, reliefOpacity: 101, units: 'parsecs', opacity: -1, enabled: 'all'});
   assert.deepEqual(bad, P.preferences());
   assert.equal(P.preferences(null).coverageOpacity, 80);
+  // Any whole percentage is a valid slider strength, 0 included.
+  const sliders = P.preferences({coverageOpacity: 0, reliefOpacity: 37, coverageVivid: false});
+  assert.deepEqual([sliders.coverageOpacity, sliders.reliefOpacity, sliders.coverageVivid], [0, 37, false]);
+  assert.equal(P.preferences(null).coverageVivid, true);
   assert.equal(P.preferences({enabled: {coverage: false}, coverage: true}).coverage, false);
 });
 

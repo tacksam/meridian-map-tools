@@ -151,19 +151,23 @@ test('vector maps go straight to relief over the road map', t => {
   assert.deepEqual(map.overlays, ['foreign']);
 });
 
-test('coverage uses the official layer, with opacity where its tiles can take it', t => {
+test('coverage uses the official layer, with opacity and colour on its tiles', t => {
   const {map, entry, style} = setup(t, {images: true});
   assert.equal(style.setCoverage(map, entry, true, 0.05), true);
   assert.equal(layers.length, 1);
   assert.equal(layers[0].map, map);
-  assert.equal(entry.style.coverageOpacity, 0.2);
-  assert.equal(map.div.props.get('--meridian-coverage-opacity'), '0.2');
+  assert.equal(entry.style.coverageOpacity, 0.05);
+  assert.equal(map.div.props.get('--meridian-coverage-opacity'), '0.05');
   assert.ok(map.div.attrs.has('data-meridian-coverage'));
   map.trigger('idle');
   assert.equal(entry.style.coverageFixed, false);
-  style.setCoverage(map, entry, true, 0.6);
+  style.setCoverage(map, entry, true, 0.6, 0, true);
   assert.equal(layers.length, 1);
   assert.equal(map.div.props.get('--meridian-coverage-opacity'), '0.6');
+  assert.ok(map.div.attrs.has('data-meridian-coverage-vivid'));
+  style.setCoverage(map, entry, true, 0, 0, false);
+  assert.equal(map.div.props.get('--meridian-coverage-opacity'), '0');
+  assert.ok(!map.div.attrs.has('data-meridian-coverage-vivid'));
   style.setCoverage(map, entry, false);
   assert.equal(layers[0].map, null);
   assert.equal(entry.style.coverage, false);
@@ -188,11 +192,13 @@ test('coverage uses the official layer, with opacity where its tiles can take it
   style.setCoverage(map, entry, false);
   assert.equal(map.listenerCount, 0);
 
-  // Vector maps draw coverage in WebGL: full strength.
-  const vector = setup(t, {rendering: 'VECTOR'});
+  // Vector maps load coverage as <img> tiles too: the strength reaches them.
+  const vector = setup(t, {rendering: 'VECTOR', images: true});
   vector.style.setCoverage(vector.map, vector.entry, true, 0.5);
-  assert.equal(vector.entry.style.coverageFixed, true);
-  assert.equal(vector.map.div.attrs.size, 0);
+  assert.ok(vector.map.div.attrs.has('data-meridian-coverage'));
+  assert.equal(vector.map.div.props.get('--meridian-coverage-opacity'), '0.5');
+  vector.map.trigger('idle');
+  assert.equal(vector.entry.style.coverageFixed, false);
 
   // No images found after loading: fixed too.
   const plain = setup(t);
