@@ -11,17 +11,12 @@
 // the gate opens, which for duels is the final summary. Your player id comes
 // from one /api/v3/profiles read, made only then, and is cached.
 //
-// 1.x call site: observeResults(allowed, display, needsCountry) still works.
-// With a third function argument, display gets {actual: 'AU'} or null.
-function observeResults(allowed, onRounds, legacyNeeds) {
+// The optional third argument says whether any tool needs round data; while
+// it returns false nothing is held or decoded.
+function observeResults(allowed, onRounds, needed) {
   const RD = globalThis.MeridianRoundData;
-  const legacy = typeof legacyNeeds === 'function';
-  const wanted = legacy ? legacyNeeds : () => true;
-  const emit = !legacy ? onRounds : set => {
-    if (!set) return onRounds(null);
-    const round = set.rounds[set.current ?? set.rounds.length - 1];
-    if (round?.answer.country) onRounds({actual: round.answer.country});
-  };
+  const wanted = typeof needed === 'function' ? needed : () => true;
+  const emit = onRounds;
   const original = window.fetch;
   const GAME_SERVER = 'https://game-server.geoguessr.com';
   let pending, sequence = 0, showing = null;

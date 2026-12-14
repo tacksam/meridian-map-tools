@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      1.2.0
+// @version      2.0.0
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -533,17 +533,12 @@ const resultCandidates = [];
 // the gate opens, which for duels is the final summary. Your player id comes
 // from one /api/v3/profiles read, made only then, and is cached.
 //
-// 1.x call site: observeResults(allowed, display, needsCountry) still works.
-// With a third function argument, display gets {actual: 'AU'} or null.
-function observeResults(allowed, onRounds, legacyNeeds) {
+// The optional third argument says whether any tool needs round data; while
+// it returns false nothing is held or decoded.
+function observeResults(allowed, onRounds, needed) {
   const RD = globalThis.MeridianRoundData;
-  const legacy = typeof legacyNeeds === 'function';
-  const wanted = legacy ? legacyNeeds : () => true;
-  const emit = !legacy ? onRounds : set => {
-    if (!set) return onRounds(null);
-    const round = set.rounds[set.current ?? set.rounds.length - 1];
-    if (round?.answer.country) onRounds({actual: round.answer.country});
-  };
+  const wanted = typeof needed === 'function' ? needed : () => true;
+  const emit = onRounds;
   const original = window.fetch;
   const GAME_SERVER = 'https://game-server.geoguessr.com';
   let pending, sequence = 0, showing = null;
@@ -1227,15 +1222,15 @@ function createMapStyle(C, terrain, options = {}) {
       stopVerify(h);
       for (const listener of h.listeners) listener.remove();
       h.coverageIdle?.remove();
-      try {
-        if (h.relief) removeOverlay(map, h.relief);
-        if (h.rugged) removeOverlay(map, h.rugged);
-        h.coverage?.setMap(null);
-        clearCoverageCss(map);
-        if (h.changed && st?.originalType != null && map.getMapTypeId?.() !== st.originalType) {
-          map.setMapTypeId(st.originalType);
-        }
-      } catch {}
+      // Each step on its own: one failure must not leave the map styled.
+      const step = fn => { try { fn(); } catch (e) { console.warn("[Meridian] map style release:", e); } };
+      step(() => {
+        if (h.changed && st?.originalType != null && map.getMapTypeId?.() !== st.originalType) map.setMapTypeId(st.originalType);
+      });
+      if (h.relief) step(() => removeOverlay(map, h.relief));
+      if (h.rugged) step(() => removeOverlay(map, h.rugged));
+      step(() => h.coverage?.setMap(null));
+      step(() => clearCoverageCss(map));
     }
     internals.delete(entry);
     delete entry.style;
@@ -2282,11 +2277,9 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     open: (map, pano, origin) => panel?.open(map, pano, origin)}) : null;
 
   // ---------- rounds ----------
-  // Track A's observeResults(allowed, onRounds) gives a RoundSet. A 1.x
-  // results.js gives {actual: country}: keep its country for Plonkit.
+  // observeResults(allowed, onRounds, needed) gives a RoundSet or null.
   let rounds = null;
-  const toRoundSet = v => !v ? null : Array.isArray(v.rounds) ? v
-    : typeof v.actual === "string" ? {key: "", kind: "game", current: 0, rounds: [{n: 1, answer: {country: v.actual}, guess: null, score: null, distance: null}]} : null;
+  const toRoundSet = v => v && Array.isArray(v.rounds) ? v : null;
   const syncRounds = typeof observeResults === "function" ? observeResults(allowed, value => {
     const next = toRoundSet(value);
     if (next?.key !== rounds?.key) { historyCache.clear(); for (const e of attached.values()) e.focusRound = null; }
@@ -2680,7 +2673,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     ensureStyle();
     const control = document.createElement("div");
     control.className = "meridian-layers";
-    const entry = {map, control, listeners: [], lines: [], current: null, style: {}, clickSerial: 0, note: "", focusRound: null,
+    const entry = {map, control, listeners: [], lines: [], current: null, clickSerial: 0, note: "", focusRound: null,
       cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false};
     for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "wheel", "contextmenu", "touchstart"]) {
       control.addEventListener(type, e => e.stopPropagation(), {passive: type === "wheel" || type === "touchstart"});
@@ -2713,11 +2706,10 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     const entry = attached.get(map);
     if (!entry) return;
     attached.delete(map);
-    try {
-      if (panel?.map === map) panel.close();
-      peeks?.clear(map);
-      if (mapStyle) mapStyle.release(map, entry);
-    } catch (e) { console.warn("[Meridian] release:", e); }
+    // Each step on its own, so one failure can't leave the map styled.
+    if (panel?.map === map) safely("panel", () => panel.close());
+    if (peeks) safely("peeks", () => peeks.clear(map));
+    if (mapStyle) safely("map style", () => mapStyle.release(map, entry));
     try {
       for (const l of entry.listeners) l.remove();
       ruler.clearLines(entry);

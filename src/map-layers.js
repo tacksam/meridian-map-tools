@@ -73,11 +73,9 @@
     open: (map, pano, origin) => panel?.open(map, pano, origin)}) : null;
 
   // ---------- rounds ----------
-  // Track A's observeResults(allowed, onRounds) gives a RoundSet. A 1.x
-  // results.js gives {actual: country}: keep its country for Plonkit.
+  // observeResults(allowed, onRounds, needed) gives a RoundSet or null.
   let rounds = null;
-  const toRoundSet = v => !v ? null : Array.isArray(v.rounds) ? v
-    : typeof v.actual === "string" ? {key: "", kind: "game", current: 0, rounds: [{n: 1, answer: {country: v.actual}, guess: null, score: null, distance: null}]} : null;
+  const toRoundSet = v => v && Array.isArray(v.rounds) ? v : null;
   const syncRounds = typeof observeResults === "function" ? observeResults(allowed, value => {
     const next = toRoundSet(value);
     if (next?.key !== rounds?.key) { historyCache.clear(); for (const e of attached.values()) e.focusRound = null; }
@@ -471,7 +469,7 @@
     ensureStyle();
     const control = document.createElement("div");
     control.className = "meridian-layers";
-    const entry = {map, control, listeners: [], lines: [], current: null, style: {}, clickSerial: 0, note: "", focusRound: null,
+    const entry = {map, control, listeners: [], lines: [], current: null, clickSerial: 0, note: "", focusRound: null,
       cursor: map.get("draggableCursor") ?? null, dblZoom: map.get("disableDoubleClickZoom") || false};
     for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "wheel", "contextmenu", "touchstart"]) {
       control.addEventListener(type, e => e.stopPropagation(), {passive: type === "wheel" || type === "touchstart"});
@@ -504,11 +502,10 @@
     const entry = attached.get(map);
     if (!entry) return;
     attached.delete(map);
-    try {
-      if (panel?.map === map) panel.close();
-      peeks?.clear(map);
-      if (mapStyle) mapStyle.release(map, entry);
-    } catch (e) { console.warn("[Meridian] release:", e); }
+    // Each step on its own, so one failure can't leave the map styled.
+    if (panel?.map === map) safely("panel", () => panel.close());
+    if (peeks) safely("peeks", () => peeks.clear(map));
+    if (mapStyle) safely("map style", () => mapStyle.release(map, entry));
     try {
       for (const l of entry.listeners) l.remove();
       ruler.clearLines(entry);

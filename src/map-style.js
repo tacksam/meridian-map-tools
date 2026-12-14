@@ -176,15 +176,15 @@ function createMapStyle(C, terrain, options = {}) {
       stopVerify(h);
       for (const listener of h.listeners) listener.remove();
       h.coverageIdle?.remove();
-      try {
-        if (h.relief) removeOverlay(map, h.relief);
-        if (h.rugged) removeOverlay(map, h.rugged);
-        h.coverage?.setMap(null);
-        clearCoverageCss(map);
-        if (h.changed && st?.originalType != null && map.getMapTypeId?.() !== st.originalType) {
-          map.setMapTypeId(st.originalType);
-        }
-      } catch {}
+      // Each step on its own: one failure must not leave the map styled.
+      const step = fn => { try { fn(); } catch (e) { console.warn("[Meridian] map style release:", e); } };
+      step(() => {
+        if (h.changed && st?.originalType != null && map.getMapTypeId?.() !== st.originalType) map.setMapTypeId(st.originalType);
+      });
+      if (h.relief) step(() => removeOverlay(map, h.relief));
+      if (h.rugged) step(() => removeOverlay(map, h.rugged));
+      step(() => h.coverage?.setMap(null));
+      step(() => clearCoverageCss(map));
     }
     internals.delete(entry);
     delete entry.style;
