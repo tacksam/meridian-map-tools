@@ -143,8 +143,96 @@ if (window.top !== window) return;
     });
   }
 
+  // ---------- shaded relief ----------
+  // Lambert hillshade. Light comes from `azimuth` (degrees clockwise from
+  // north) at `altitude` degrees above the horizon. Returns shade 0–1 per
+  // pixel; flat ground gets sin(altitude) everywhere. The multidirectional
+  // mode adds two weaker lights 45° either side, which keeps slopes facing
+  // away from the main light readable instead of black.
+  const LIGHTS = [[0, 0.6], [-45, 0.2], [45, 0.2]];
+  function hillshade(heights, size, mppOfRow, opts = {}) {
+    const {azimuth = 315, altitude = 45, exaggeration = 1, multidirectional = true} = opts;
+    const n = size;
+    if (!Number.isInteger(n) || n < 2 || heights.length !== n * n) {
+      throw new RangeError('Expected a square grid at least 2 pixels wide');
+    }
+    if (!(exaggeration > 0)) throw new RangeError('Expected a positive exaggeration');
+    const alt = rad(altitude), flat = Math.sin(alt);
+    const lights = (multidirectional ? LIGHTS : [[0, 1]]).map(([offset, weight]) => {
+      const a = rad(azimuth + offset);
+      return [Math.sin(a) * Math.cos(alt), Math.cos(a) * Math.cos(alt), weight];
+    });
+    const out = new Float32Array(n * n);
+    for (let y = 0; y < n; y++) {
+      const m = typeof mppOfRow === 'function' ? mppOfRow(y) : mppOfRow;
+      if (!Number.isFinite(m) || m <= 0) throw new RangeError('Expected positive metres per pixel');
+      const up = Math.max(0, y - 1) * n, down = Math.min(n - 1, y + 1) * n, row = y * n;
+      // One-sided differences at the edges, as in slopes(): no flat strips.
+      const spanY = (down - up) / n * m;
+      for (let x = 0; x < n; x++) {
+        const l = Math.max(0, x - 1), r = Math.min(n - 1, x + 1);
+        // p rises to the east, q rises to the north (rows run south).
+        const p = (heights[row + r] - heights[row + l]) / ((r - l) * m) * exaggeration;
+        const q = (heights[up + x] - heights[down + x]) / spanY * exaggeration;
+        const len = Math.sqrt(1 + p * p + q * q);
+        let shade = 0;
+        for (const [lx, ly, weight] of lights) {
+          const s = (flat - p * lx - q * ly) / len;
+          if (s > 0) shade += weight * s;
+        }
+        // Missing heights (NaN) read as flat rather than poisoning the tile.
+        out[row + x] = shade >= 0 ? Math.min(1, shade) : flat;
+      }
+    }
+    return out;
+  }
+
+  // Exaggeration grows as you zoom out, where a pixel spans kilometres and
+  // real gradients vanish. Close up the terrain is shown nearly true.
+  const reliefExaggeration = zoom => Math.min(10, Math.max(1.2, 1.5 * 1.35 ** (11 - zoom)));
+
+  function tileHillshade(heights, zoom, tileY, opts = {}) {
+    if (!Number.isInteger(zoom) || zoom < 0 || !Number.isInteger(tileY) || tileY < 0 || tileY >= 2 ** zoom) {
+      throw new RangeError('Invalid XYZ zoom or tile row');
+    }
+    return hillshade(heights, 256, row => {
+      const latitude = latOfY((tileY + (row + 0.5) / 256) / 2 ** zoom);
+      return metresPerPixel(latitude, zoom);
+    }, {exaggeration: reliefExaggeration(zoom), ...opts});
+  }
+
+  // Soft hypsometric tint: pale green lowlands, sand and light brown hills,
+  // grey rock, white peaks. Kept light so the map's labels stay readable.
+  const TINT = [[0, 192, 220, 178], [200, 204, 224, 180], [600, 226, 226, 188], [1100, 230, 216, 184],
+    [1800, 216, 198, 176], [2700, 206, 200, 196], [3800, 244, 244, 244]];
+  const SHADOW = [64, 66, 82], LIGHT = [255, 255, 250];
+  const NEUTRAL = Math.sin(rad(45));
+  // Height in metres and shade 0–1 (from hillshade at 45°) -> [r, g, b, a].
+  // Flat land gets a faint tint; slopes darken toward a cool grey or lighten
+  // toward white, and grow more opaque so relief reads over a road map.
+  function reliefColour(height, shade) {
+    if (!Number.isFinite(height) || height <= 0) return [0, 0, 0, 0];
+    const s = Number.isFinite(shade) ? Math.min(1, Math.max(0, shade)) : NEUTRAL;
+    const tint = ramp(TINT, height);
+    let colour, strength;
+    if (s < NEUTRAL) {
+      const t = (NEUTRAL - s) / NEUTRAL;
+      colour = tint.map((c, k) => c + (SHADOW[k] - c) * Math.min(0.75, t * 0.8));
+      strength = t;
+    } else {
+      const t = (s - NEUTRAL) / (1 - NEUTRAL);
+      colour = tint.map((c, k) => c + (LIGHT[k] - c) * t * 0.6);
+      strength = t * 0.5;
+    }
+    // Higher ground carries a little more tint, so ranges read as a whole.
+    const lift = Math.min(1, height / 2500) * 50;
+    const alpha = Math.min(215, 90 + lift + strength * 165);
+    return [...colour.map(Math.round), Math.round(alpha)];
+  }
+
   const api = {decodeTerrarium, slopes, tileSlopes, latOfY, metresPerPixel,
-    elevationColor, slopeColor, paintElevationPixels, paintSlopePixels};
+    elevationColor, slopeColor, paintElevationPixels, paintSlopePixels,
+    hillshade, tileHillshade, reliefExaggeration, reliefColour};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MeridianTerrain = api;
 })(globalThis);
@@ -350,8 +438,27 @@ function observeResults(allowed, display, needsCountry) {
 function createTerrain(C) {
   "use strict";
   const size = 256, maxZoom = 12;
+  // Decoded grids cost 256 KiB each, slopes as much again, relief shade 64 KiB.
+  const budget = 48 * 1024 * 1024;
   const ready = new Map(), pending = new Map();
-  let generation = 0;
+  let generation = 0, bytes = 0;
+
+  // Count a lazily added grid against the budget, then drop the oldest tiles.
+  function grow(tile, array) {
+    if (ready.get(tile.key) === tile) {
+      tile.bytes += array.byteLength;
+      bytes += array.byteLength;
+      trim();
+    }
+    return array;
+  }
+  function trim() {
+    while (bytes > budget && ready.size > 1) {
+      const [key, tile] = ready.entries().next().value;
+      ready.delete(key);
+      bytes -= tile.bytes;
+    }
+  }
 
   async function decode(key, signal) {
     const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${key}.png`;
@@ -382,10 +489,10 @@ function createTerrain(C) {
     const controller = new AbortController();
     const task = decode(key, controller.signal).then(heights => {
       if (controller.signal.aborted) return;
-      const tile = {heights};
+      const tile = {key, heights, bytes: heights.byteLength};
       ready.set(key, tile);
-      // At most 48 MiB for decoded grids, including lazily calculated slopes.
-      if (ready.size > 96) ready.delete(ready.keys().next().value);
+      bytes += tile.bytes;
+      trim();
       return tile;
     }).finally(() => {
       // A newer request for the same key can already exist after stop().
@@ -455,7 +562,24 @@ function createTerrain(C) {
   }
   const altitude = palette(elevation, 1), steepness = palette(ruggedness, 20);
 
-  function legend(rugged) {
+  // Relief colours looked up by height (10 m steps to 6,000 m) and shade (64 steps).
+  let reliefTable = null;
+  function relief() {
+    if (reliefTable) return reliefTable;
+    reliefTable = new Uint32Array(601 * 64);
+    const view = new Uint8ClampedArray(reliefTable.buffer);
+    for (let h = 0; h <= 600; h++) {
+      for (let s = 0; s < 64; s++) view.set(C.reliefColour(Math.max(1, h * 10), (s + 0.5) / 64), (h * 64 + s) * 4);
+    }
+    return reliefTable;
+  }
+
+  function legend(mode) {
+    if (mode === "relief") {
+      return `<div><b>Terrain relief</b>
+      <div class="meridian-layers-note">Shaded from Mapzen / Tilezen elevation · AWS Open Data</div></div>`;
+    }
+    const rugged = mode === true || mode === "rugged";
     const stops = rugged ? ruggedness : elevation;
     const gradient = stops.map(([, r, g, b, a]) => `rgba(${r},${g},${b},${a / 255})`).join(",");
     const labels = rugged ? ["Flat", "Rolling", "Steep"] : ["0", "400", "1,400", "2,400+"];
@@ -465,7 +589,7 @@ function createTerrain(C) {
       <div class="meridian-layers-note">Mapzen / Tilezen · AWS Open Data</div></div>`;
   }
 
-  async function paint(rugged, canvas, x, y, zoom, isCurrent) {
+  async function paint(mode, canvas, x, y, zoom, isCurrent) {
     if (!isCurrent()) return;
     const epoch = generation, z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z);
     const sx = Math.floor(x / factor), sy = Math.floor(y / factor), n = 2 ** z;
@@ -481,11 +605,15 @@ function createTerrain(C) {
 
     // Compute slopes at the true source resolution before enlarging, avoiding
     // artificial flat strips where a neighbour has not yet been downloaded.
-    function grid(angles) {
+    // Relief shade is computed the same way and stored as bytes.
+    function grid(kind) {
       function values(data, row) {
         if (!data) return;
-        if (!angles) return data.heights;
-        return data.angles ||= C.tileSlopes(data.heights, z, row);
+        if (kind === "angles") return data.angles ||= grow(data, C.tileSlopes(data.heights, z, row));
+        if (kind === "shade") {
+          return data.shade ||= grow(data, Uint8ClampedArray.from(C.tileHillshade(data.heights, z, row), v => v * 255));
+        }
+        return data.heights;
       }
       const main = values(tile, sy);
       if (factor === 1) return main;
@@ -493,14 +621,20 @@ function createTerrain(C) {
       return magnify(main, neighbour, x % factor * size / factor, y % factor * size / factor, factor);
     }
 
-    const heights = grid(false), angles = rugged && grid(true);
+    const rugged = mode === "rugged", shaded = mode === "relief";
+    const heights = grid("heights"), angles = rugged && grid("angles"), shade = shaded && grid("shade");
+    const table = shaded && relief();
     const ctx = canvas.getContext("2d"), image = ctx.createImageData(size, size);
     const pixels = new Uint32Array(image.data.buffer);
     for (let i = 0; i < pixels.length; i++) {
       // Terrarium has no water mask. Leave sea level and lower transparent
       // so coastal tiles do not tint the ocean like low-lying land.
       if (!(heights[i] > 0)) continue;
-      if (rugged) {
+      if (shaded) {
+        const h = Math.min(600, Math.round(heights[i] / 10)), s = Math.min(63, shade[i] >> 2);
+        pixels[i] = table[h * 64 + s];
+        if (heights[i] < 6) image.data[i * 4 + 3] = image.data[i * 4 + 3] * heights[i] / 6;
+      } else if (rugged) {
         pixels[i] = steepness[Math.min(steepness.length - 1, Math.round(angles[i] * 20))];
       } else {
         pixels[i] = altitude[Math.min(altitude.length - 1, Math.round(heights[i]))];
@@ -511,7 +645,8 @@ function createTerrain(C) {
     ctx.putImageData(image, 0, 0);
   }
 
-  return {paintElevation: paint.bind(null, false), paintRugged: paint.bind(null, true), legend, stop};
+  return {paintElevation: paint.bind(null, "elevation"), paintRugged: paint.bind(null, "rugged"),
+    paintRelief: paint.bind(null, "relief"), legend, stop};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createTerrain;
@@ -563,7 +698,210 @@ function removeOverlay(map, type) {
   }
 }
 
-// Map Tools 2.0: map-style. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
+if (typeof module !== "undefined" && module.exports) module.exports = {createOverlay, removeOverlay};
+
+// Map style: Google's own Road / Satellite / Terrain map types, the official
+// Street View coverage layer, and our relief and ruggedness overlays.
+// See docs/CONTRACTS-2.0.md, "Map style".
+// GeoGuessr's map can use a vector mapId, where Google's terrain type isn't
+// drawn; then (or whenever terrain doesn't stick) our own shaded relief from
+// Terrarium tiles stands in, and entry.style.relief says so.
+function createMapStyle(C, terrain, options = {}) {
+  // The bundle is strict; a directive here would clash with the default parameter.
+  const allowed = options.allowed || (() => true);
+  const onError = options.onError;
+  const TYPES = {road: "roadmap", satellite: "hybrid", terrain: "terrain"};
+  const LABELS = {road: "Road", satellite: "Satellite", terrain: "Terrain"};
+  const ORDER = ["road", "satellite", "terrain"];
+  const VERIFY_MS = 2500, RUGGED_OPACITY = 0.78;
+  const STYLE_ID = "meridian-style-css";
+  const COVERAGE_ATTR = "data-meridian-coverage";
+  // Coverage tiles are plain <img> elements on raster maps; vector maps draw
+  // them in WebGL and the layer stays at full strength. Only styles what Google
+  // already loaded: nothing is requested from these URLs.
+  const COVERAGE_IMG = 'img[src*="svv"]';
+  const internals = new WeakMap(); // entry -> handles that aren't plain data
+
+  const maps = () => window.google?.maps;
+  function parts(map, entry) {
+    entry.style ||= {originalType: map.getMapTypeId?.() ?? null, type: null, relief: false,
+      coverage: false, coverageOpacity: null, coverageFixed: null, rugged: false};
+    if (!internals.has(entry)) internals.set(entry, {listeners: [], verify: null, timer: null, changed: false});
+    return [entry.style, internals.get(entry)];
+  }
+
+  // A mapId with vector rendering keeps only Google's road style.
+  function vector(map) {
+    const rendering = map.getRenderingType?.();
+    return rendering != null && rendering === (maps()?.RenderingType?.VECTOR ?? "VECTOR");
+  }
+
+  function apply(map, h, id) {
+    if (map.getMapTypeId?.() === id) return;
+    h.setting = true;
+    try { map.setMapTypeId(id); } finally { h.setting = false; }
+    h.changed = true;
+  }
+
+  function showRelief(map, entry) {
+    const [st, h] = parts(map, entry);
+    st.relief = true;
+    if (h.relief) return;
+    h.relief = createOverlay("meridian-relief", terrain.paintRelief, 1, allowed, onError);
+    // Under every other overlay, ours (ruggedness) and other scripts' alike.
+    const list = map.overlayMapTypes;
+    if (list.insertAt) list.insertAt(0, h.relief);
+    else list.push(h.relief);
+  }
+  function hideRelief(map, entry) {
+    const [st, h] = parts(map, entry);
+    st.relief = false;
+    if (h.relief) removeOverlay(map, h.relief);
+    h.relief = null;
+  }
+
+  function stopVerify(h) {
+    h.verify?.remove();
+    clearTimeout(h.timer);
+    h.verify = h.timer = null;
+  }
+  // Terrain is only trusted once the map settles with it.
+  function verify(map, entry) {
+    const [st, h] = parts(map, entry);
+    stopVerify(h);
+    if (!allowed() || st.type !== "terrain" || st.relief) return;
+    if (map.getMapTypeId?.() !== "terrain") showRelief(map, entry);
+  }
+
+  function watch(map, entry) {
+    const [st, h] = parts(map, entry);
+    if (h.watching) return;
+    h.watching = true;
+    h.listeners.push(map.addListener("maptypeid_changed", () => {
+      if (h.setting || !allowed()) return;
+      // Something else (the page) changed the type while terrain was wanted.
+      if (st.type === "terrain" && !st.relief && map.getMapTypeId?.() !== "terrain") showRelief(map, entry);
+    }));
+  }
+
+  function setType(map, entry, type) {
+    if (!Object.hasOwn(TYPES, type)) throw new RangeError(`Unknown map style: ${type}`);
+    const [st, h] = parts(map, entry);
+    stopVerify(h);
+    st.type = type;
+    watch(map, entry);
+    if (type === "terrain" && vector(map)) {
+      apply(map, h, "roadmap");
+      showRelief(map, entry);
+      return;
+    }
+    hideRelief(map, entry);
+    apply(map, h, TYPES[type]);
+    if (type !== "terrain") return;
+    if (map.getMapTypeId?.() !== "terrain") { showRelief(map, entry); return; }
+    const listener = map.addListener("idle", () => verify(map, entry));
+    h.verify = listener;
+    h.timer = setTimeout(() => verify(map, entry), VERIFY_MS);
+  }
+
+  // ---------- coverage ----------
+  function ensureCss() {
+    if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = `[${COVERAGE_ATTR}] ${COVERAGE_IMG}{opacity:var(--meridian-coverage-opacity,1)!important}`;
+    (document.head || document.documentElement).append(style);
+  }
+  function clearCoverageCss(map) {
+    const div = map.getDiv?.();
+    div?.removeAttribute?.(COVERAGE_ATTR);
+    div?.style?.removeProperty?.("--meridian-coverage-opacity");
+  }
+
+  function setCoverage(map, entry, on, opacity = 1) {
+    const [st, h] = parts(map, entry);
+    if (!on) {
+      h.coverage?.setMap(null);
+      h.coverage = null;
+      h.coverageIdle?.remove();
+      h.coverageIdle = null;
+      clearCoverageCss(map);
+      Object.assign(st, {coverage: false, coverageOpacity: null, coverageFixed: null});
+      return true;
+    }
+    const Layer = maps()?.StreetViewCoverageLayer;
+    if (!Layer) return false;
+    if (!h.coverage) {
+      h.coverage = new Layer();
+      h.coverage.setMap(map);
+    }
+    const value = Math.min(1, Math.max(0.2, Number(opacity) || 1));
+    Object.assign(st, {coverage: true, coverageOpacity: value});
+    const div = map.getDiv?.();
+    if (div?.setAttribute && !vector(map)) {
+      ensureCss();
+      div.setAttribute(COVERAGE_ATTR, "");
+      div.style.setProperty("--meridian-coverage-opacity", String(value));
+      // After the tiles load, tell whether the opacity reached them.
+      h.coverageIdle?.remove();
+      h.coverageIdle = map.addListener("idle", () => {
+        h.coverageIdle?.remove();
+        h.coverageIdle = null;
+        if (st.coverage) st.coverageFixed = !div.querySelector?.(COVERAGE_IMG);
+      });
+    } else {
+      clearCoverageCss(map);
+      st.coverageFixed = true;
+    }
+    return true;
+  }
+
+  // ---------- ruggedness ----------
+  function setRugged(map, entry, on, opacity = RUGGED_OPACITY) {
+    const [st, h] = parts(map, entry);
+    st.rugged = !!on;
+    if (!on) {
+      if (h.rugged) removeOverlay(map, h.rugged);
+      h.rugged = null;
+      return;
+    }
+    const value = Number(opacity) || RUGGED_OPACITY;
+    if (h.rugged) { h.rugged.setOpacity(value); return; }
+    h.rugged = createOverlay("meridian-rugged", terrain.paintRugged, value, allowed, onError);
+    map.overlayMapTypes.push(h.rugged);
+  }
+
+  // Back to the page's own map: called on detach and when the gate closes.
+  function release(map, entry) {
+    const st = entry.style, h = internals.get(entry);
+    if (h) {
+      stopVerify(h);
+      for (const listener of h.listeners) listener.remove();
+      h.coverageIdle?.remove();
+      try {
+        if (h.relief) removeOverlay(map, h.relief);
+        if (h.rugged) removeOverlay(map, h.rugged);
+        h.coverage?.setMap(null);
+        clearCoverageCss(map);
+        if (h.changed && st?.originalType != null && map.getMapTypeId?.() !== st.originalType) {
+          map.setMapTypeId(st.originalType);
+        }
+      } catch {}
+    }
+    internals.delete(entry);
+    delete entry.style;
+  }
+
+  const label = type => LABELS[type] || "";
+  const next = type => ORDER[(ORDER.indexOf(type) + 1) % ORDER.length];
+  // Google's type id -> our style name (the original type picks where the cycle starts).
+  const styleOf = id => id === "terrain" ? "terrain" : id === "hybrid" || id === "satellite" ? "satellite" : "road";
+
+  return {setType, setCoverage, setRugged, release, label, next, styleOf, types: ORDER.slice()};
+}
+
+if (typeof module !== "undefined" && module.exports) module.exports = createMapStyle;
+else globalThis.createMapStyle = createMapStyle;
 
 // Map Tools 2.0: sv. See docs/CONTRACTS-2.0.md (placeholder until its track lands).
 
