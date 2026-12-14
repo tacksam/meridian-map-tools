@@ -194,19 +194,30 @@
     // events on one of our targets go to the target instead: caught on the
     // window before the page sees them. Ctrl, Cmd or Shift keeps GeoGuessr's
     // own click; our toolbar, card and panel are never taken over.
+    // GeoGuessr's pin may live outside the map element and is drawn above
+    // its point (a flag or avatar on a stem), so the zone covers the whole
+    // pin graphic: 22 px either side, from 56 px above the point to 12 below.
+    // When two pins overlap, the one whose point is closest wins.
+    const ZONE = {x: 22, up: 56, down: 12}, POINT_Y = 21; // our target's point sits 21 px below its top
     let hovered = null;
     function hit(e) {
       if (!layers.size || !Number.isFinite(e.clientX) || !allowed()) return null;
       const top = doc.elementFromPoint?.(e.clientX, e.clientY);
       if (!top || top.closest?.('.meridian-peek, .meridian-layers, .meridian-peek-card, .meridian-sv')) return null;
+      let best = null, bestD = Infinity;
       for (const [map, layer] of layers) {
-        if (!map.getDiv?.()?.contains(top)) continue;
+        const box = map.getDiv?.()?.getBoundingClientRect?.();
+        if (!box || e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) continue;
         for (const n of layer.overlay.nodes) {
           const r = n.getBoundingClientRect();
-          if (r.width && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return n;
+          if (!r.width) continue;
+          const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + POINT_Y);
+          if (Math.abs(dx) > ZONE.x || dy < -ZONE.up || dy > ZONE.down) continue;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) { best = n; bestD = d; }
         }
       }
-      return null;
+      return best;
     }
     if (win.addEventListener && !win.meridianPeekPointer) {
       win.meridianPeekPointer = true;

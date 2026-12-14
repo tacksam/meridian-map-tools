@@ -614,15 +614,17 @@ async function check() {
   peeks[1].dispatchEvent(new Event('mouseenter'));
   await until(() => /Nearest coverage .* away|On coverage/.test(find('.meridian-peek-card').textContent), 'guess card');
   peeks[1].dispatchEvent(new Event('mouseleave'));
-  // GeoGuessr's real pin sits above every map pane and opens Google Maps.
-  // A click on it reaches our target instead; Ctrl-click keeps GeoGuessr's.
+  // GeoGuessr's real pin sits above every map pane, possibly outside the
+  // map element, as a tall flag standing on its point, and opens Google Maps.
+  // A click anywhere on it reaches our target; Ctrl-click keeps GeoGuessr's.
   const r0 = peeks[0].getBoundingClientRect();
+  const px = r0.left + r0.width / 2, py = r0.top + 21;
   const cover = document.createElement('div');
-  cover.style.cssText = `position:fixed;left:${r0.left}px;top:${r0.top}px;width:${r0.width}px;height:${r0.height}px;z-index:2000`;
-  map.getDiv().append(cover);
+  cover.style.cssText = `position:fixed;left:${px - 15}px;top:${py - 50}px;width:30px;height:52px;z-index:2000`;
+  document.body.append(cover);
   let geoPin = 0;
   cover.addEventListener('click', e => { e.stopPropagation(); geoPin++; });
-  const at = {clientX: r0.left + r0.width / 2, clientY: r0.top + r0.height / 2, bubbles: true, button: 0};
+  const at = {clientX: px + 4, clientY: py - 44, bubbles: true, button: 0}; // the flag's top, outside our round target
   expect(document.elementFromPoint(at.clientX, at.clientY) === cover, 'cover not on top');
   cover.dispatchEvent(new MouseEvent('click', {...at, ctrlKey: true}));
   expect(geoPin === 1 && !svPanel(), 'Ctrl-click should stay with the page');
