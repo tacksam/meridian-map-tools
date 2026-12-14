@@ -535,8 +535,20 @@
     }
   }
   // Remove active tools before the browser paints a transition back to play.
-  new MutationObserver(() => {
-    if ((attached.size || panel?.isOpen()) && !allowed()) followPage();
+  // Google rewrites thousands of tile and marker styles while the map zooms:
+  // ignore changes inside the maps (and our own panel), and check the page at
+  // most once per frame, still before it paints.
+  let checkQueued = false;
+  const ours = node => { for (const map of attached.keys()) if (map.getDiv?.()?.contains(node)) return true; return !!node?.closest?.(".meridian-sv"); };
+  new MutationObserver(records => {
+    if (checkQueued || !(attached.size || panel?.isOpen())) return;
+    if (records?.length && records.every(r => ours(r.target))) return;
+    checkQueued = true;
+    const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : f => f();
+    frame(() => {
+      checkQueued = false;
+      if ((attached.size || panel?.isOpen()) && !allowed()) followPage();
+    });
   }).observe(document, {childList: true, subtree: true, attributes: true,
     attributeFilter: ["data-qa", "hidden", "class", "style"]});
   setInterval(followPage, 300);

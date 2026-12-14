@@ -188,20 +188,18 @@ test('relief exaggeration eases off as you zoom in', () => {
   assert.ok(values[0] <= 10 && values.at(-1) >= 1);
 });
 
-test('relief colours: clear sea, soft tint, darker and more opaque in shadow', () => {
+test('relief colours: clear sea and flat land, grey shadows, faint light slopes', () => {
   const flat = Math.SQRT1_2;
   assert.deepEqual(terrain.reliefColour(0, flat), [0, 0, 0, 0]);
   assert.deepEqual(terrain.reliefColour(-40, 0.2), [0, 0, 0, 0]);
   assert.deepEqual(terrain.reliefColour(NaN, 0.5), [0, 0, 0, 0]);
-  const plain = terrain.reliefColour(100, flat), shadow = terrain.reliefColour(100, 0.1), lit = terrain.reliefColour(100, 1);
+  const plain = terrain.reliefColour(100, flat), soft = terrain.reliefColour(100, 0.5), shadow = terrain.reliefColour(100, 0.1), lit = terrain.reliefColour(100, 1);
   const sum = c => c[0] + c[1] + c[2];
-  assert.ok(sum(shadow) < sum(plain) && sum(plain) < sum(lit));
-  assert.ok(shadow[3] > plain[3] && lit[3] > plain[3]);
-  // Flat lowland is a light, faint, greenish tint that leaves the map below readable.
-  assert.ok(plain[1] >= plain[0] && plain[1] >= plain[2] && sum(plain) > 560 && plain[3] < 128);
-  // Higher ground turns brown, then white.
-  const hill = terrain.reliefColour(1500, flat), peak = terrain.reliefColour(5000, flat);
-  assert.ok(hill[0] > hill[1] && sum(peak) > sum(hill));
+  // Flat land leaves the map below untouched.
+  assert.equal(plain[3], 0);
+  // Shadows are a dark grey that grows with the slope; lit slopes are a faint white.
+  assert.ok(sum(shadow) < 200 && shadow[3] > soft[3] && soft[3] > 0);
+  assert.ok(sum(lit) > 700 && lit[3] > 0 && lit[3] < shadow[3]);
   for (const h of [1, 50, 400, 1200, 2600, 4000, 9000]) {
     for (const s of [0, 0.3, flat, 0.9, 1, NaN]) {
       const c = terrain.reliefColour(h, s);
@@ -224,7 +222,8 @@ test('relief tiles: shaded land, clear sea, cached shade and a legend', async t 
   calls[1].respond(200);
   await flatTile;
   const sum = (img, i) => img[i * 4] + img[i * 4 + 1] + img[i * 4 + 2];
-  assert.ok(sum(tile, 128 * 256 + 200) > sum(paintings[1], 128 * 256 + 200));
+  const alpha = (img, i) => img[i * 4 + 3];
+  assert.ok(sum(tile, 128 * 256 + 200) > 600 && alpha(tile, 128 * 256 + 200) > alpha(paintings[1], 128 * 256 + 200));
   // Repaints reuse the cached source and shade.
   await layer.paintRelief(canvas, 12, 14, 8, () => true);
   assert.equal(calls.length, 2);

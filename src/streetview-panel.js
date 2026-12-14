@@ -18,6 +18,19 @@
     if (isField(event.target)) return null;
     return KEYS[event.key] || null;
   }
+  let keepPixels = false;
+  try {
+    const page = typeof window !== 'undefined' ? window : root;
+    const proto = page.HTMLCanvasElement?.prototype, original = proto?.getContext;
+    if (original && !original.meridianKeepPixels) {
+      const wrapped = function (type, attrs) {
+        if (keepPixels && (type === 'webgl' || type === 'webgl2')) attrs = {...attrs, preserveDrawingBuffer: true};
+        return original.call(this, type, attrs);
+      };
+      wrapped.meridianKeepPixels = true;
+      proto.getContext = wrapped;
+    }
+  } catch {}
   const clampSplit = v => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(25, Math.min(75, Math.round(n))) : 50; };
   // Side by side on wide maps, stacked on narrow ones.
   const layoutFor = (width, height) => width >= 600 || width > height * 1.6 ? 'side' : 'bottom';
@@ -25,6 +38,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
+    shot: svg('<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>'),
     north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
     start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
     maps: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
@@ -34,10 +48,10 @@
   };
 
   const CSS = `
-.meridian-sv{position:absolute;z-index:3;display:flex;flex-direction:column;background:#12151f;color:#f2f2f6;font:500 12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),-8px 0 24px rgba(0,0,0,.35);overflow:hidden}
+.meridian-sv{position:fixed;z-index:2147483000;display:flex;flex-direction:column;background:#12151f;color:#f2f2f6;font:500 12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),-8px 0 24px rgba(0,0,0,.35);overflow:hidden}
 .meridian-sv *{box-sizing:border-box}
-.meridian-sv[data-layout=side]{right:0;border-radius:12px 0 0 12px}
-.meridian-sv[data-layout=bottom]{left:0;right:0;border-radius:12px 12px 0 0}
+.meridian-sv[data-layout=side]{border-radius:12px 0 0 12px}
+.meridian-sv[data-layout=bottom]{border-radius:12px 12px 0 0}
 .meridian-sv:fullscreen{border-radius:0}
 .meridian-sv-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px 8px 14px;background:rgba(18,21,31,.96);border-bottom:1px solid rgba(255,255,255,.08)}
 .meridian-sv-title{flex:1 1 150px;min-width:0}
@@ -107,6 +121,7 @@
     <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
     <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
     <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" title="Copy screenshot (Shift-click saves it)" aria-label="Copy screenshot">${ICONS.shot}</button>
     <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
     <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
   </div>
@@ -137,7 +152,7 @@
       if (!r || !doc.elementFromPoint) return {top: 0, bottom: 0};
       const width = side ? r.width * split / 100 : r.width;
       const xs = [r.right - width + 14, r.right - width / 2, r.right - 14];
-      const foreign = (x, y) => { const e = doc.elementFromPoint(x, y); return e && !host.contains(e); };
+      const foreign = (x, y) => { const e = doc.elementFromPoint(x, y); return e && !host.contains(e) && !state?.el.contains(e); };
       const band = Math.min(r.height / 3, 160);
       let top = 0, bottom = 0;
       for (let d = 2; d < band; d += 8) {
@@ -149,19 +164,24 @@
     function layout() {
       if (!state) return;
       const {host, el} = state;
-      const w = host.clientWidth, h = host.clientHeight;
+      const r = host.getBoundingClientRect();
+      const w = r.width, h = r.height;
       const mode = layoutFor(w, h);
       if (!splitSet) split = mode === 'side' ? 50 : 60;
       el.dataset.layout = mode;
       const side = mode === 'side';
+      // The panel sits above everything (GeoGuessr's score included), so only
+      // the bottom edge, where the next-round buttons are, is kept clear.
       el.style.visibility = 'hidden';
-      const {top, bottom} = insets(host, side);
+      const {bottom} = insets(host, side);
       el.style.visibility = '';
       const st = el.style;
-      st.top = side ? `${top}px` : '';
-      st.bottom = `${bottom}px`;
-      st.width = side ? `${Math.round(w * split / 100)}px` : '';
-      st.height = side ? '' : `${Math.round((h - top - bottom) * split / 100)}px`;
+      const width = side ? Math.round(w * split / 100) : w;
+      const height = side ? h - bottom : Math.round((h - bottom) * split / 100);
+      st.left = `${Math.round(r.right - width)}px`;
+      st.top = `${Math.round(side ? r.top : r.bottom - bottom - height)}px`;
+      st.width = `${width}px`;
+      st.height = `${height}px`;
       const handle = q('.meridian-sv-handle');
       handle?.setAttribute('aria-orientation', side ? 'vertical' : 'horizontal');
       handle?.setAttribute('aria-valuenow', String(split));
@@ -282,12 +302,45 @@
       else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
       else if (action === 'start') { show(state.start); status('Back at the start'); }
       else if (action === 'copy') copy();
+      else if (action === 'shot') screenshot(false);
+      else if (action === 'shot-save') screenshot(true);
       else if (action === 'full') fullscreen();
     }
     async function copy() {
       const url = sv.mapsUrl(view());
       try { await win.navigator.clipboard.writeText(url); status('Link copied'); }
       catch { status('Copy failed: use the Maps button'); }
+    }
+    // Street View draws with WebGL. Its pixels can only be read back when the
+    // context keeps its drawing buffer, which keepPixels asks for while the
+    // panel is open (see the getContext wrapper below).
+    function screenshot(save) {
+      const canvas = state.el.querySelector('.meridian-sv-view canvas');
+      if (!canvas || !canvas.width) { status('Screenshot unavailable'); return; }
+      let blob;
+      try {
+        const out = doc.createElement('canvas');
+        out.width = canvas.width;
+        out.height = canvas.height;
+        out.getContext('2d').drawImage(canvas, 0, 0);
+        blob = new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
+      } catch { status('Screenshot unavailable'); return; }
+      if (save) {
+        blob.then(b => {
+          const a = doc.createElement('a');
+          a.href = win.URL.createObjectURL(b);
+          a.download = 'street-view.png';
+          a.click();
+          setTimeout(() => win.URL.revokeObjectURL(a.href), 1000);
+          status('Screenshot saved');
+        }, () => status('Screenshot failed'));
+        return;
+      }
+      // Hand the clipboard a promise so the click still counts as the user's.
+      try {
+        win.navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})])
+          .then(() => status('Screenshot copied'), () => status('Copy failed: Shift-click saves it instead'));
+      } catch { status('Copy failed: Shift-click saves it instead'); }
     }
     function fullscreen() {
       const el = state.el;
@@ -319,7 +372,7 @@
       el.addEventListener('click', e => {
         const t = e.target?.closest?.('[data-sv]');
         if (!t || t.dataset.sv === 'date' || t.dataset.sv === 'maps') return;
-        act(t.dataset.sv);
+        act(t.dataset.sv === 'shot' && e.shiftKey ? 'shot-save' : t.dataset.sv);
       });
       el.addEventListener('change', e => {
         if (e.target?.dataset?.sv !== 'date' || !e.target.value || !state) return;
@@ -358,7 +411,8 @@
       if (state && state.map !== map) close();
       if (!state) {
         const el = build(host);
-        host.appendChild(el);
+        keepPixels = true;
+        (doc.body || doc.documentElement).appendChild(el);
         const panorama = new M.StreetViewPanorama(el.querySelector('.meridian-sv-view'), {
           pano: pano.panoId, pov: {heading: Number(pano.heading) || 0, pitch: Number(pano.pitch) || 0}, zoom: Number.isFinite(pano.zoom) ? pano.zoom : 0,
           visible: true, addressControl: false, fullscreenControl: false, enableCloseButton: false,
@@ -369,6 +423,10 @@
           const l = panorama.addListener?.(name, fn);
           if (l) state.listeners.push(l);
         }
+        const relayout = () => win.requestAnimationFrame?.(layout) ?? layout();
+        win.addEventListener('resize', relayout);
+        win.addEventListener('scroll', relayout, true);
+        state.relayout = relayout;
         keyListener = onKey;
         win.addEventListener('keydown', keyListener, true);
         const ro = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => layout()) : null;
@@ -393,6 +451,8 @@
       const s = state;
       state = null;
       if (keyListener) win.removeEventListener('keydown', keyListener, true);
+      if (s.relayout) { win.removeEventListener('resize', s.relayout); win.removeEventListener('scroll', s.relayout, true); }
+      keepPixels = false;
       keyListener = null;
       try {
         if (doc.fullscreenElement === s.el) doc.exitFullscreen?.();

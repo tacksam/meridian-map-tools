@@ -159,33 +159,22 @@
     }, {exaggeration: reliefExaggeration(zoom), ...opts});
   }
 
-  // Soft hypsometric tint: pale green lowlands, sand and light brown hills,
-  // grey rock, white peaks. Kept light so the map's labels stay readable.
-  const TINT = [[0, 192, 220, 178], [200, 204, 224, 180], [600, 226, 226, 188], [1100, 230, 216, 184],
-    [1800, 216, 198, 176], [2700, 206, 200, 196], [3800, 244, 244, 244]];
-  const SHADOW = [64, 66, 82], LIGHT = [255, 255, 250];
+  // Grey hillshade in the style of a printed terrain map: flat ground stays
+  // clear so the road map shows through, slopes away from the light darken
+  // toward a cool grey, slopes facing it get a faint white sheen. Mountains
+  // read by their shading, not by a colour wash.
+  const SHADOW = [46, 50, 64], LIGHT = [255, 255, 248];
   const NEUTRAL = Math.sin(rad(45));
-  // Height in metres and shade 0–1 (from hillshade at 45°) -> [r, g, b, a].
-  // Flat land gets a faint tint; slopes darken toward a cool grey or lighten
-  // toward white, and grow more opaque so relief reads over a road map.
+  // Height in metres and shade 0-1 (from hillshade at 45 degrees) -> [r, g, b, a].
   function reliefColour(height, shade) {
     if (!Number.isFinite(height) || height <= 0) return [0, 0, 0, 0];
     const s = Number.isFinite(shade) ? Math.min(1, Math.max(0, shade)) : NEUTRAL;
-    const tint = ramp(TINT, height);
-    let colour, strength;
     if (s < NEUTRAL) {
       const t = (NEUTRAL - s) / NEUTRAL;
-      colour = tint.map((c, k) => c + (SHADOW[k] - c) * Math.min(0.75, t * 0.8));
-      strength = t;
-    } else {
-      const t = (s - NEUTRAL) / (1 - NEUTRAL);
-      colour = tint.map((c, k) => c + (LIGHT[k] - c) * t * 0.6);
-      strength = t * 0.5;
+      return [...SHADOW, Math.round(Math.min(150, 190 * t ** 0.85))];
     }
-    // Higher ground carries a little more tint, so ranges read as a whole.
-    const lift = Math.min(1, height / 2500) * 50;
-    const alpha = Math.min(215, 90 + lift + strength * 165);
-    return [...colour.map(Math.round), Math.round(alpha)];
+    const t = (s - NEUTRAL) / (1 - NEUTRAL);
+    return [...LIGHT, Math.round(70 * t)];
   }
 
   const api = {decodeTerrarium, slopes, tileSlopes, latOfY, metresPerPixel,

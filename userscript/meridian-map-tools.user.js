@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.0.0
+// @version      2.0.1
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -201,33 +201,22 @@ if (window.top !== window) return;
     }, {exaggeration: reliefExaggeration(zoom), ...opts});
   }
 
-  // Soft hypsometric tint: pale green lowlands, sand and light brown hills,
-  // grey rock, white peaks. Kept light so the map's labels stay readable.
-  const TINT = [[0, 192, 220, 178], [200, 204, 224, 180], [600, 226, 226, 188], [1100, 230, 216, 184],
-    [1800, 216, 198, 176], [2700, 206, 200, 196], [3800, 244, 244, 244]];
-  const SHADOW = [64, 66, 82], LIGHT = [255, 255, 250];
+  // Grey hillshade in the style of a printed terrain map: flat ground stays
+  // clear so the road map shows through, slopes away from the light darken
+  // toward a cool grey, slopes facing it get a faint white sheen. Mountains
+  // read by their shading, not by a colour wash.
+  const SHADOW = [46, 50, 64], LIGHT = [255, 255, 248];
   const NEUTRAL = Math.sin(rad(45));
-  // Height in metres and shade 0–1 (from hillshade at 45°) -> [r, g, b, a].
-  // Flat land gets a faint tint; slopes darken toward a cool grey or lighten
-  // toward white, and grow more opaque so relief reads over a road map.
+  // Height in metres and shade 0-1 (from hillshade at 45 degrees) -> [r, g, b, a].
   function reliefColour(height, shade) {
     if (!Number.isFinite(height) || height <= 0) return [0, 0, 0, 0];
     const s = Number.isFinite(shade) ? Math.min(1, Math.max(0, shade)) : NEUTRAL;
-    const tint = ramp(TINT, height);
-    let colour, strength;
     if (s < NEUTRAL) {
       const t = (NEUTRAL - s) / NEUTRAL;
-      colour = tint.map((c, k) => c + (SHADOW[k] - c) * Math.min(0.75, t * 0.8));
-      strength = t;
-    } else {
-      const t = (s - NEUTRAL) / (1 - NEUTRAL);
-      colour = tint.map((c, k) => c + (LIGHT[k] - c) * t * 0.6);
-      strength = t * 0.5;
+      return [...SHADOW, Math.round(Math.min(150, 190 * t ** 0.85))];
     }
-    // Higher ground carries a little more tint, so ranges read as a whole.
-    const lift = Math.min(1, height / 2500) * 50;
-    const alpha = Math.min(215, 90 + lift + strength * 165);
-    return [...colour.map(Math.round), Math.round(alpha)];
+    const t = (s - NEUTRAL) / (1 - NEUTRAL);
+    return [...LIGHT, Math.round(70 * t)];
   }
 
   const api = {decodeTerrarium, slopes, tileSlopes, latOfY, metresPerPixel,
@@ -1000,6 +989,37 @@ function createOverlay(name, paint, initialOpacity, allowed, onError) {
   const tiles = new Set();
   let active = true;
   let opacity = initialOpacity;
+  // The gate reads the page's layout: ask at most every 100 ms, not per tile.
+  let gateAt = 0, gate = false;
+  const open = () => {
+    const now = Date.now();
+    if (now - gateAt > 100) { gate = allowed(); gateAt = now; }
+    return gate;
+  };
+  // While the map zooms Google asks for tiles at every step and drops most of
+  // them at once. Paint only once the requests settle, a few tiles at a time,
+  // and skip tiles that were already released.
+  const queue = [];
+  let timer = null, running = 0;
+  const LIMIT = 4;
+  function pump() {
+    while (running < LIMIT && queue.length) {
+      const job = queue.shift();
+      if (!job.current()) continue;
+      running++;
+      Promise.resolve().then(job.run).catch(() => {
+        if (!type.failed && job.current()) {
+          type.failed = true;
+          onError?.();
+        }
+      }).finally(() => { running--; pump(); });
+    }
+  }
+  function schedule(job) {
+    queue.push(job);
+    clearTimeout(timer);
+    timer = setTimeout(pump, 120);
+  }
   const type = {
     name, tileSize: new window.google.maps.Size(256, 256), maxZoom: 22, minZoom: 0,
     getTile(coord, zoom, doc) {
@@ -1007,16 +1027,11 @@ function createOverlay(name, paint, initialOpacity, allowed, onError) {
       canvas.width = canvas.height = 256;
       canvas.style.cssText = `width:256px;height:256px;opacity:${opacity};pointer-events:none`;
       const n = 2 ** zoom;
-      if (!active || !allowed() || coord.y < 0 || coord.y >= n) return canvas;
+      if (!active || !open() || coord.y < 0 || coord.y >= n) return canvas;
       tiles.add(canvas);
-      const current = () => tiles.has(canvas) && allowed();
-      const task = paint(canvas, ((coord.x % n) + n) % n, coord.y, zoom, current);
-      task?.catch(() => {
-        if (!type.failed && current()) {
-          type.failed = true;
-          onError?.();
-        }
-      });
+      const current = () => tiles.has(canvas) && open();
+      const x = ((coord.x % n) + n) % n, y = coord.y;
+      schedule({current, run: () => paint(canvas, x, y, zoom, current)});
       return canvas;
     },
     setOpacity(value) {
@@ -1028,6 +1043,8 @@ function createOverlay(name, paint, initialOpacity, allowed, onError) {
     dispose() {
       active = false;
       tiles.clear();
+      queue.length = 0;
+      clearTimeout(timer);
     }
   };
   return type;
@@ -1445,6 +1462,19 @@ else globalThis.createMapStyle = createMapStyle;
     if (isField(event.target)) return null;
     return KEYS[event.key] || null;
   }
+  let keepPixels = false;
+  try {
+    const page = typeof window !== 'undefined' ? window : root;
+    const proto = page.HTMLCanvasElement?.prototype, original = proto?.getContext;
+    if (original && !original.meridianKeepPixels) {
+      const wrapped = function (type, attrs) {
+        if (keepPixels && (type === 'webgl' || type === 'webgl2')) attrs = {...attrs, preserveDrawingBuffer: true};
+        return original.call(this, type, attrs);
+      };
+      wrapped.meridianKeepPixels = true;
+      proto.getContext = wrapped;
+    }
+  } catch {}
   const clampSplit = v => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(25, Math.min(75, Math.round(n))) : 50; };
   // Side by side on wide maps, stacked on narrow ones.
   const layoutFor = (width, height) => width >= 600 || width > height * 1.6 ? 'side' : 'bottom';
@@ -1452,6 +1482,7 @@ else globalThis.createMapStyle = createMapStyle;
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const svg = body => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   const ICONS = {
+    shot: svg('<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>'),
     north: svg('<path d="M12 3 6 20l6-4 6 4Z"/>'),
     start: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
     maps: svg('<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
@@ -1461,10 +1492,10 @@ else globalThis.createMapStyle = createMapStyle;
   };
 
   const CSS = `
-.meridian-sv{position:absolute;z-index:3;display:flex;flex-direction:column;background:#12151f;color:#f2f2f6;font:500 12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),-8px 0 24px rgba(0,0,0,.35);overflow:hidden}
+.meridian-sv{position:fixed;z-index:2147483000;display:flex;flex-direction:column;background:#12151f;color:#f2f2f6;font:500 12px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 0 0 1px rgba(255,255,255,.08),-8px 0 24px rgba(0,0,0,.35);overflow:hidden}
 .meridian-sv *{box-sizing:border-box}
-.meridian-sv[data-layout=side]{right:0;border-radius:12px 0 0 12px}
-.meridian-sv[data-layout=bottom]{left:0;right:0;border-radius:12px 12px 0 0}
+.meridian-sv[data-layout=side]{border-radius:12px 0 0 12px}
+.meridian-sv[data-layout=bottom]{border-radius:12px 12px 0 0}
 .meridian-sv:fullscreen{border-radius:0}
 .meridian-sv-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px 8px 14px;background:rgba(18,21,31,.96);border-bottom:1px solid rgba(255,255,255,.08)}
 .meridian-sv-title{flex:1 1 150px;min-width:0}
@@ -1534,6 +1565,7 @@ else globalThis.createMapStyle = createMapStyle;
     <button type="button" class="meridian-sv-btn" data-sv="north" title="Face north (N)" aria-label="Face north" aria-keyshortcuts="N">${ICONS.north}</button>
     <button type="button" class="meridian-sv-btn" data-sv="start" title="Back to start" aria-label="Back to start">${ICONS.start}</button>
     <a class="meridian-sv-btn" data-sv="maps" target="_blank" rel="noopener noreferrer" title="Open in Google Maps" aria-label="Open in Google Maps">${ICONS.maps}</a>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" title="Copy screenshot (Shift-click saves it)" aria-label="Copy screenshot">${ICONS.shot}</button>
     <button type="button" class="meridian-sv-btn" data-sv="copy" title="Copy Google Maps link" aria-label="Copy Google Maps link">${ICONS.copy}</button>
     <button type="button" class="meridian-sv-btn" data-sv="full" title="Fullscreen" aria-label="Fullscreen">${ICONS.full}</button>
   </div>
@@ -1564,7 +1596,7 @@ else globalThis.createMapStyle = createMapStyle;
       if (!r || !doc.elementFromPoint) return {top: 0, bottom: 0};
       const width = side ? r.width * split / 100 : r.width;
       const xs = [r.right - width + 14, r.right - width / 2, r.right - 14];
-      const foreign = (x, y) => { const e = doc.elementFromPoint(x, y); return e && !host.contains(e); };
+      const foreign = (x, y) => { const e = doc.elementFromPoint(x, y); return e && !host.contains(e) && !state?.el.contains(e); };
       const band = Math.min(r.height / 3, 160);
       let top = 0, bottom = 0;
       for (let d = 2; d < band; d += 8) {
@@ -1576,19 +1608,24 @@ else globalThis.createMapStyle = createMapStyle;
     function layout() {
       if (!state) return;
       const {host, el} = state;
-      const w = host.clientWidth, h = host.clientHeight;
+      const r = host.getBoundingClientRect();
+      const w = r.width, h = r.height;
       const mode = layoutFor(w, h);
       if (!splitSet) split = mode === 'side' ? 50 : 60;
       el.dataset.layout = mode;
       const side = mode === 'side';
+      // The panel sits above everything (GeoGuessr's score included), so only
+      // the bottom edge, where the next-round buttons are, is kept clear.
       el.style.visibility = 'hidden';
-      const {top, bottom} = insets(host, side);
+      const {bottom} = insets(host, side);
       el.style.visibility = '';
       const st = el.style;
-      st.top = side ? `${top}px` : '';
-      st.bottom = `${bottom}px`;
-      st.width = side ? `${Math.round(w * split / 100)}px` : '';
-      st.height = side ? '' : `${Math.round((h - top - bottom) * split / 100)}px`;
+      const width = side ? Math.round(w * split / 100) : w;
+      const height = side ? h - bottom : Math.round((h - bottom) * split / 100);
+      st.left = `${Math.round(r.right - width)}px`;
+      st.top = `${Math.round(side ? r.top : r.bottom - bottom - height)}px`;
+      st.width = `${width}px`;
+      st.height = `${height}px`;
       const handle = q('.meridian-sv-handle');
       handle?.setAttribute('aria-orientation', side ? 'vertical' : 'horizontal');
       handle?.setAttribute('aria-valuenow', String(split));
@@ -1709,12 +1746,45 @@ else globalThis.createMapStyle = createMapStyle;
       else if (action === 'north') state.pano.setPov({heading: 0, pitch: pov().pitch || 0});
       else if (action === 'start') { show(state.start); status('Back at the start'); }
       else if (action === 'copy') copy();
+      else if (action === 'shot') screenshot(false);
+      else if (action === 'shot-save') screenshot(true);
       else if (action === 'full') fullscreen();
     }
     async function copy() {
       const url = sv.mapsUrl(view());
       try { await win.navigator.clipboard.writeText(url); status('Link copied'); }
       catch { status('Copy failed: use the Maps button'); }
+    }
+    // Street View draws with WebGL. Its pixels can only be read back when the
+    // context keeps its drawing buffer, which keepPixels asks for while the
+    // panel is open (see the getContext wrapper below).
+    function screenshot(save) {
+      const canvas = state.el.querySelector('.meridian-sv-view canvas');
+      if (!canvas || !canvas.width) { status('Screenshot unavailable'); return; }
+      let blob;
+      try {
+        const out = doc.createElement('canvas');
+        out.width = canvas.width;
+        out.height = canvas.height;
+        out.getContext('2d').drawImage(canvas, 0, 0);
+        blob = new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
+      } catch { status('Screenshot unavailable'); return; }
+      if (save) {
+        blob.then(b => {
+          const a = doc.createElement('a');
+          a.href = win.URL.createObjectURL(b);
+          a.download = 'street-view.png';
+          a.click();
+          setTimeout(() => win.URL.revokeObjectURL(a.href), 1000);
+          status('Screenshot saved');
+        }, () => status('Screenshot failed'));
+        return;
+      }
+      // Hand the clipboard a promise so the click still counts as the user's.
+      try {
+        win.navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})])
+          .then(() => status('Screenshot copied'), () => status('Copy failed: Shift-click saves it instead'));
+      } catch { status('Copy failed: Shift-click saves it instead'); }
     }
     function fullscreen() {
       const el = state.el;
@@ -1746,7 +1816,7 @@ else globalThis.createMapStyle = createMapStyle;
       el.addEventListener('click', e => {
         const t = e.target?.closest?.('[data-sv]');
         if (!t || t.dataset.sv === 'date' || t.dataset.sv === 'maps') return;
-        act(t.dataset.sv);
+        act(t.dataset.sv === 'shot' && e.shiftKey ? 'shot-save' : t.dataset.sv);
       });
       el.addEventListener('change', e => {
         if (e.target?.dataset?.sv !== 'date' || !e.target.value || !state) return;
@@ -1785,7 +1855,8 @@ else globalThis.createMapStyle = createMapStyle;
       if (state && state.map !== map) close();
       if (!state) {
         const el = build(host);
-        host.appendChild(el);
+        keepPixels = true;
+        (doc.body || doc.documentElement).appendChild(el);
         const panorama = new M.StreetViewPanorama(el.querySelector('.meridian-sv-view'), {
           pano: pano.panoId, pov: {heading: Number(pano.heading) || 0, pitch: Number(pano.pitch) || 0}, zoom: Number.isFinite(pano.zoom) ? pano.zoom : 0,
           visible: true, addressControl: false, fullscreenControl: false, enableCloseButton: false,
@@ -1796,6 +1867,10 @@ else globalThis.createMapStyle = createMapStyle;
           const l = panorama.addListener?.(name, fn);
           if (l) state.listeners.push(l);
         }
+        const relayout = () => win.requestAnimationFrame?.(layout) ?? layout();
+        win.addEventListener('resize', relayout);
+        win.addEventListener('scroll', relayout, true);
+        state.relayout = relayout;
         keyListener = onKey;
         win.addEventListener('keydown', keyListener, true);
         const ro = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => layout()) : null;
@@ -1820,6 +1895,8 @@ else globalThis.createMapStyle = createMapStyle;
       const s = state;
       state = null;
       if (keyListener) win.removeEventListener('keydown', keyListener, true);
+      if (s.relayout) { win.removeEventListener('resize', s.relayout); win.removeEventListener('scroll', s.relayout, true); }
+      keepPixels = false;
       keyListener = null;
       try {
         if (doc.fullscreenElement === s.el) doc.exitFullscreen?.();
@@ -2739,8 +2816,20 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     }
   }
   // Remove active tools before the browser paints a transition back to play.
-  new MutationObserver(() => {
-    if ((attached.size || panel?.isOpen()) && !allowed()) followPage();
+  // Google rewrites thousands of tile and marker styles while the map zooms:
+  // ignore changes inside the maps (and our own panel), and check the page at
+  // most once per frame, still before it paints.
+  let checkQueued = false;
+  const ours = node => { for (const map of attached.keys()) if (map.getDiv?.()?.contains(node)) return true; return !!node?.closest?.(".meridian-sv"); };
+  new MutationObserver(records => {
+    if (checkQueued || !(attached.size || panel?.isOpen())) return;
+    if (records?.length && records.every(r => ours(r.target))) return;
+    checkQueued = true;
+    const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : f => f();
+    frame(() => {
+      checkQueued = false;
+      if ((attached.size || panel?.isOpen()) && !allowed()) followPage();
+    });
   }).observe(document, {childList: true, subtree: true, attributes: true,
     attributeFilter: ["data-qa", "hidden", "class", "style"]});
   setInterval(followPage, 300);

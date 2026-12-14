@@ -172,7 +172,7 @@ function panelWorld() {
   const lookups = [];
   const sv = {...SV, nearest: async (p, max) => { lookups.push([p, max]); return {panoId: 'next' + lookups.length}; },
     byId: async id => ({panoId: id, date: '2020-01', times: []})};
-  const world = {listeners, host, lookups, allowed: true, changes: []};
+  const world = {listeners, host, body: doc.body, lookups, allowed: true, changes: []};
   world.panel = Panel.createPanel({win, doc, sv, allowed: () => world.allowed, onChange: open => world.changes.push(open)});
   world.map = {getDiv: () => host};
   world.press = key => { const ev = {key, target: {tagName: 'DIV'}, preventDefault() { this.prevented = true; }, stopPropagation() {}}; for (const l of [...listeners]) l.fn(ev); return ev; };
@@ -186,8 +186,8 @@ test('the panel listens for keys only while open, and the gate closes it', async
   assert.equal(w.listeners.length, 0);
   assert.equal(w.panel.open(w.map, {panoId: 'start', heading: 90}, {lat: 10, lng: 20, label: 'Answer'}), true);
   assert.equal(w.panel.isOpen(), true);
-  assert.equal(w.host.kids.length, 1);
-  assert.deepEqual(w.listeners.map(l => [l.type, l.capture]), [['keydown', true]]);
+  assert.equal(w.body.kids.length, 1);
+  assert.deepEqual(w.listeners.filter(l => l.type === 'keydown').map(l => [l.type, l.capture]), [['keydown', true]]);
   assert.equal(w.press('3').prevented, true);
   await new Promise(r => setImmediate(r));
   assert.equal(w.lookups.length, 1);
@@ -197,13 +197,13 @@ test('the panel listens for keys only while open, and the gate closes it', async
   assert.equal(w.lookups.length, 1);
   // A second open reuses the one listener.
   w.panel.open(w.map, {panoId: 'other'}, {});
-  assert.equal(w.listeners.length, 1);
+  assert.equal(w.listeners.filter(l => l.type === 'keydown').length, 1);
   // The gate closes: the next key closes the panel instead of acting.
   w.allowed = false;
   w.press('4');
   assert.equal(w.panel.isOpen(), false);
   assert.equal(w.listeners.length, 0);
-  assert.equal(w.host.kids.length, 0);
+  assert.equal(w.body.kids.length, 0);
   assert.deepEqual(w.changes, [true, false]);
   await new Promise(r => setImmediate(r));
   assert.equal(w.lookups.length, 1);
