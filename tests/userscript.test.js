@@ -212,7 +212,7 @@ test('1.x settings migrate, persist, apply to existing measurements and reset', 
   assert.match(q.panel.innerHTML, /value="metric" selected/);
   q.reset();
   assert.deepEqual(JSON.parse(storage.get('meridianPublicLayers')).mapType, 'road');
-  assert.match(q.panel.innerHTML, /value="80" selected/);
+  assert.equal(JSON.parse(storage.get('meridianPublicLayers')).coverageOpacity, 80);
   q.panel.fire('keydown', {key: 'Escape'});
   assert.equal(q.focus, '[data-toggle="settings"]');
   assert.doesNotMatch(q.panel.innerHTML, /data-units/);

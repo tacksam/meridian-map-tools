@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.0.1
+// @version      2.0.2
 // @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -40,6 +40,7 @@ SOFTWARE.
 (function (window, globalThis, module) {
 "use strict";
 if (window.top !== window) return;
+const MERIDIAN_TERRAIN_SOURCE = "// Meridian Terrain · MIT\n(function (root) {\n  'use strict';\n  const rad = degrees => degrees * Math.PI / 180;\n  const latOfY = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;\n  // Metres per pixel of a 256 px tile at this zoom and latitude.\n  const metresPerPixel = (lat, zoom) => 156543.03392 * Math.cos(rad(lat)) / 2 ** zoom;\n\n  // Terrarium tiles: height = R*256 + G + B/256 - 32768.\n  function decodeTerrarium(rgba) {\n    if (rgba.length % 4) throw new RangeError('Expected complete RGBA pixels');\n    const out = new Float32Array(rgba.length / 4);\n    for (let i = 0; i < out.length; i++) out[i] = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;\n    return out;\n  }\n\n  function ramp(stops, value) {\n    if (value <= stops[0][0]) return stops[0].slice(1);\n    for (let i = 1; i < stops.length; i++) {\n      if (value <= stops[i][0]) {\n        const [v0, ...c0] = stops[i - 1], [v1, ...c1] = stops[i];\n        const t = (value - v0) / (v1 - v0);\n        return c0.map((c, k) => Math.round(c + (c1[k] - c) * t));\n      }\n    }\n    return stops[stops.length - 1].slice(1);\n  }\n\n  // Height in metres -> [r, g, b, a]. The sea stays clear.\n  const ELEVATION = [[0, 38, 115, 60, 255], [100, 90, 155, 62, 255], [250, 172, 196, 78, 255], [500, 234, 212, 104, 255],\n    [800, 226, 156, 66, 255], [1200, 180, 100, 58, 255], [1700, 140, 92, 78, 255], [2300, 250, 250, 250, 255]];\n  function elevationColor(h) {\n    if (!Number.isFinite(h) || h < -20) return [0, 0, 0, 0];\n    return ramp(ELEVATION, h);\n  }\n\n  // Slope in degrees -> [r, g, b, a]. Flat ground stays clear.\n  const SLOPE = [[1, 255, 240, 160, 0], [3, 255, 230, 120, 110], [8, 245, 150, 50, 190], [15, 210, 50, 40, 225], [30, 90, 20, 90, 245]];\n  const slopeColor = deg => Number.isFinite(deg) ? ramp(SLOPE, deg) : [0, 0, 0, 0];\n\n  function pixelView(rgba, count) {\n    if (rgba.length !== count * 4 || rgba.BYTES_PER_ELEMENT !== 1 || rgba.byteOffset % 4) {\n      throw new RangeError('Expected a four-byte aligned RGBA byte array matching the grid');\n    }\n    return new Uint32Array(rgba.buffer, rgba.byteOffset, count);\n  }\n\n  // Fast tile painting: colours looked up in tables (1 m and 0.05° steps) and written as whole pixels,\n  // instead of a new colour array per pixel. Fills rgba (a tile's ImageData.data) from values.\n  const pack = ([r, g, b, a]) => ((a << 24) | (b << 16) | (g << 8) | r) >>> 0; // little-endian RGBA\n  let elevationTable = null, slopeTable = null;\n  function paintElevationPixels(h, rgba) {\n    elevationTable ||= Uint32Array.from({length: 2321}, (_, i) => pack(elevationColor(i - 20)));\n    const out = pixelView(rgba, h.length);\n    for (let i = 0; i < h.length; i++) {\n      const v = h[i];\n      out[i] = !(v >= -20) ? 0 : elevationTable[v >= 2300 ? 2320 : Math.round(v) + 20];\n    }\n  }\n  // Only land is coloured (the sea floor has slopes too).\n  function paintSlopePixels(s, h, rgba) {\n    if (s.length !== h.length) throw new RangeError('Slope and height sizes must match');\n    slopeTable ||= Uint32Array.from({length: 601}, (_, i) => pack(slopeColor(i / 20)));\n    const out = pixelView(rgba, h.length);\n    for (let i = 0; i < s.length; i++) {\n      const v = s[i];\n      out[i] = h[i] > -5 && v >= 0 ? slopeTable[v >= 30 ? 600 : Math.round(v * 20)] : 0;\n    }\n  }\n\n  // Slope (degrees) for every pixel of a height grid of size n x n.\n  function slopes(h, n, mppOfRow) {\n    if (!Number.isInteger(n) || n < 2 || h.length !== n * n) {\n      throw new RangeError('Expected a square grid at least 2 pixels wide');\n    }\n    const out = new Float32Array(n * n);\n    for (let y = 0; y < n; y++) {\n      const m = typeof mppOfRow === 'function' ? mppOfRow(y) : mppOfRow;\n      if (!Number.isFinite(m) || m <= 0) throw new RangeError('Expected positive metres per pixel');\n      const up = Math.max(0, y - 1) * n, down = Math.min(n - 1, y + 1) * n, row = y * n;\n      // Edges have just one neighbour, so the distance is one pixel there.\n      const spanY = (down - up) / n * m;\n      for (let x = 0; x < n; x++) {\n        const l = Math.max(0, x - 1), r = Math.min(n - 1, x + 1);\n        const dx = (h[row + r] - h[row + l]) / ((r - l) * m);\n        const dy = (h[down + x] - h[up + x]) / spanY;\n        out[row + x] = Math.atan(Math.hypot(dx, dy)) * 180 / Math.PI;\n      }\n    }\n    return out;\n  }\n\n  // Standard 256 px XYZ tiles. Pixel centres determine row latitude.\n  function tileSlopes(heights, zoom, tileY) {\n    if (!Number.isInteger(zoom) || zoom < 0 || !Number.isInteger(tileY) || tileY < 0 || tileY >= 2 ** zoom) {\n      throw new RangeError('Invalid XYZ zoom or tile row');\n    }\n    return slopes(heights, 256, row => {\n      const latitude = latOfY((tileY + (row + 0.5) / 256) / 2 ** zoom);\n      return metresPerPixel(latitude, zoom);\n    });\n  }\n\n  // ---------- shaded relief ----------\n  // Lambert hillshade. Light comes from `azimuth` (degrees clockwise from\n  // north) at `altitude` degrees above the horizon. Returns shade 0–1 per\n  // pixel; flat ground gets sin(altitude) everywhere. The multidirectional\n  // mode adds two weaker lights 45° either side, which keeps slopes facing\n  // away from the main light readable instead of black.\n  const LIGHTS = [[0, 0.6], [-45, 0.2], [45, 0.2]];\n  function hillshade(heights, size, mppOfRow, opts = {}) {\n    const {azimuth = 315, altitude = 45, exaggeration = 1, multidirectional = true} = opts;\n    const n = size;\n    if (!Number.isInteger(n) || n < 2 || heights.length !== n * n) {\n      throw new RangeError('Expected a square grid at least 2 pixels wide');\n    }\n    if (!(exaggeration > 0)) throw new RangeError('Expected a positive exaggeration');\n    const alt = rad(altitude), flat = Math.sin(alt);\n    const lights = (multidirectional ? LIGHTS : [[0, 1]]).map(([offset, weight]) => {\n      const a = rad(azimuth + offset);\n      return [Math.sin(a) * Math.cos(alt), Math.cos(a) * Math.cos(alt), weight];\n    });\n    const out = new Float32Array(n * n);\n    for (let y = 0; y < n; y++) {\n      const m = typeof mppOfRow === 'function' ? mppOfRow(y) : mppOfRow;\n      if (!Number.isFinite(m) || m <= 0) throw new RangeError('Expected positive metres per pixel');\n      const up = Math.max(0, y - 1) * n, down = Math.min(n - 1, y + 1) * n, row = y * n;\n      // One-sided differences at the edges, as in slopes(): no flat strips.\n      const spanY = (down - up) / n * m;\n      for (let x = 0; x < n; x++) {\n        const l = Math.max(0, x - 1), r = Math.min(n - 1, x + 1);\n        // p rises to the east, q rises to the north (rows run south).\n        const p = (heights[row + r] - heights[row + l]) / ((r - l) * m) * exaggeration;\n        const q = (heights[up + x] - heights[down + x]) / spanY * exaggeration;\n        const len = Math.sqrt(1 + p * p + q * q);\n        let shade = 0;\n        for (const [lx, ly, weight] of lights) {\n          const s = (flat - p * lx - q * ly) / len;\n          if (s > 0) shade += weight * s;\n        }\n        // Missing heights (NaN) read as flat rather than poisoning the tile.\n        out[row + x] = shade >= 0 ? Math.min(1, shade) : flat;\n      }\n    }\n    return out;\n  }\n\n  // Exaggeration grows as you zoom out, where a pixel spans kilometres and\n  // real gradients vanish. Close up the terrain is shown nearly true.\n  const reliefExaggeration = zoom => Math.min(10, Math.max(1.2, 1.5 * 1.35 ** (11 - zoom)));\n\n  function tileHillshade(heights, zoom, tileY, opts = {}) {\n    if (!Number.isInteger(zoom) || zoom < 0 || !Number.isInteger(tileY) || tileY < 0 || tileY >= 2 ** zoom) {\n      throw new RangeError('Invalid XYZ zoom or tile row');\n    }\n    return hillshade(heights, 256, row => {\n      const latitude = latOfY((tileY + (row + 0.5) / 256) / 2 ** zoom);\n      return metresPerPixel(latitude, zoom);\n    }, {exaggeration: reliefExaggeration(zoom), ...opts});\n  }\n\n  // Grey hillshade in the style of a printed terrain map: flat ground stays\n  // clear so the road map shows through, slopes away from the light darken\n  // toward a cool grey, slopes facing it get a faint white sheen. Mountains\n  // read by their shading, not by a colour wash.\n  const SHADOW = [46, 50, 64], LIGHT = [255, 255, 248];\n  const NEUTRAL = Math.sin(rad(45));\n  // Height in metres and shade 0-1 (from hillshade at 45 degrees) -> [r, g, b, a].\n  function reliefColour(height, shade) {\n    if (!Number.isFinite(height) || height <= 0) return [0, 0, 0, 0];\n    const s = Number.isFinite(shade) ? Math.min(1, Math.max(0, shade)) : NEUTRAL;\n    if (s < NEUTRAL) {\n      const t = (NEUTRAL - s) / NEUTRAL;\n      return [...SHADOW, Math.round(Math.min(150, 190 * t ** 0.85))];\n    }\n    const t = (s - NEUTRAL) / (1 - NEUTRAL);\n    return [...LIGHT, Math.round(70 * t)];\n  }\n\n  const api = {decodeTerrarium, slopes, tileSlopes, latOfY, metresPerPixel,\n    elevationColor, slopeColor, paintElevationPixels, paintSlopePixels,\n    hillshade, tileHillshade, reliefExaggeration, reliefColour};\n  if (typeof module !== 'undefined' && module.exports) module.exports = api;\n  else root.MeridianTerrain = api;\n})(globalThis);\n";
 // Meridian Terrain · MIT
 (function (root) {
   'use strict';
@@ -922,6 +923,119 @@ function createTerrain(C) {
       <div class="meridian-layers-note">Mapzen / Tilezen · AWS Open Data</div></div>`;
   }
 
+
+  // ---------- relief in a background worker ----------
+  // Fetching, decoding and shading a tile takes 10-20 ms of script time. On
+  // the page's main thread that freezes the map while it pans or zooms, so the
+  // relief is made in a worker and handed back as a finished bitmap: drawing
+  // it costs next to nothing. Without a worker (tests, old browsers, a page
+  // that forbids blob workers) the main-thread painter below is used.
+  const WORKER_BODY = `
+    const T = self.MeridianTerrain;
+    const table = new Uint32Array(601 * 64);
+    const view = new Uint8ClampedArray(table.buffer);
+    for (let h = 0; h <= 600; h++) for (let s = 0; s < 64; s++)
+      view.set(T.reliefColour(Math.max(1, h * 10), (s + 0.5) / 64), (h * 64 + s) * 4);
+    self.onmessage = async ({data}) => {
+      const {id, z, x, y} = data;
+      try {
+        const res = await fetch('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png', {mode: 'cors', credentials: 'omit'});
+        if (!res.ok) throw new Error('Terrain tile unavailable (' + res.status + ')');
+        const source = await createImageBitmap(await res.blob(), {colorSpaceConversion: 'none'});
+        const read = new OffscreenCanvas(256, 256).getContext('2d', {willReadFrequently: true});
+        read.drawImage(source, 0, 0);
+        source.close();
+        const heights = T.decodeTerrarium(read.getImageData(0, 0, 256, 256).data);
+        const shade = T.tileHillshade(heights, z, y);
+        const image = new ImageData(256, 256);
+        const pixels = new Uint32Array(image.data.buffer);
+        for (let i = 0; i < pixels.length; i++) {
+          const h = heights[i];
+          if (!(h > 0)) continue;
+          pixels[i] = table[Math.min(600, Math.round(h / 10)) * 64 + Math.min(63, Math.floor(shade[i] * 64))];
+          if (h < 6) image.data[i * 4 + 3] = image.data[i * 4 + 3] * h / 6;
+        }
+        const out = new OffscreenCanvas(256, 256);
+        out.getContext('2d').putImageData(image, 0, 0);
+        const bitmap = out.transferToImageBitmap();
+        self.postMessage({id, bitmap}, [bitmap]);
+      } catch (error) {
+        self.postMessage({id, error: String(error && error.message || error)});
+      }
+    };`;
+  let worker = null, workerBroken = false, nextJob = 0;
+  const jobs = new Map();          // id -> {resolve, reject}
+  const bitmaps = new Map();       // source key -> Promise<ImageBitmap>, oldest first
+  function reliefWorker() {
+    if (worker || workerBroken) return worker;
+    try {
+      const page = typeof window !== "undefined" ? window : globalThis;
+      if (typeof MERIDIAN_TERRAIN_SOURCE !== "string" || typeof page.Worker !== "function" || typeof page.OffscreenCanvas !== "function") throw new Error("no worker");
+      const url = page.URL.createObjectURL(new page.Blob([MERIDIAN_TERRAIN_SOURCE + "\n" + WORKER_BODY], {type: "text/javascript"}));
+      worker = new page.Worker(url);
+      setTimeout(() => page.URL.revokeObjectURL(url), 10000);
+      worker.onmessage = ({data}) => {
+        const job = jobs.get(data.id);
+        if (!job) { data.bitmap?.close?.(); return; }
+        jobs.delete(data.id);
+        if (data.bitmap) job.resolve(data.bitmap); else job.reject(new Error(data.error || "Terrain tile failed"));
+      };
+      worker.onerror = event => {
+        event?.preventDefault?.();
+        workerBroken = true;
+        worker = null;
+        for (const job of jobs.values()) job.reject(new Error("Terrain worker stopped"));
+        jobs.clear();
+        bitmaps.clear();
+      };
+    } catch { workerBroken = true; worker = null; }
+    return worker;
+  }
+  function reliefBitmap(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    if (bitmaps.has(key)) {
+      const task = bitmaps.get(key);
+      bitmaps.delete(key);
+      bitmaps.set(key, task);
+      return task;
+    }
+    const id = ++nextJob;
+    const task = new Promise((resolve, reject) => {
+      jobs.set(id, {resolve, reject});
+      worker.postMessage({id, z, x, y});
+    });
+    task.catch(() => { if (bitmaps.get(key) === task) bitmaps.delete(key); });
+    bitmaps.set(key, task);
+    // About 260 KiB of GPU memory each: keep the 160 most recent.
+    while (bitmaps.size > 160) {
+      const [oldKey, old] = bitmaps.entries().next().value;
+      bitmaps.delete(oldKey);
+      old.then(b => b.close?.(), () => {});
+    }
+    return task;
+  }
+  async function paintReliefTile(canvas, x, y, zoom, isCurrent) {
+    if (!reliefWorker()) return paint("relief", canvas, x, y, zoom, isCurrent);
+    if (!isCurrent()) return;
+    const z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z), n = 2 ** z;
+    const sx = Math.floor(x / factor), sy = Math.floor(y / factor);
+    let bitmap;
+    try {
+      bitmap = await reliefBitmap(z, ((sx % n) + n) % n, sy);
+    } catch (error) {
+      if (workerBroken) return paint("relief", canvas, x, y, zoom, isCurrent);
+      if (isCurrent()) throw error;
+      return;
+    }
+    if (!isCurrent()) return;
+    const ctx = canvas.getContext("2d");
+    if (factor === 1) { ctx.drawImage(bitmap, 0, 0); return; }
+    // Beyond zoom 12 one source tile covers several displayed tiles.
+    const part = size / factor;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bitmap, (x % factor) * part, (y % factor) * part, part, part, 0, 0, size, size);
+  }
+
   async function paint(mode, canvas, x, y, zoom, isCurrent) {
     if (!isCurrent()) return;
     const epoch = generation, z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z);
@@ -979,7 +1093,7 @@ function createTerrain(C) {
   }
 
   return {paintElevation: paint.bind(null, "elevation"), paintRugged: paint.bind(null, "rugged"),
-    paintRelief: paint.bind(null, "relief"), legend, stop};
+    paintRelief: paintReliefTile, legend, stop};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createTerrain;
@@ -1108,7 +1222,7 @@ function createMapStyle(C, terrain, options = {}) {
     const [st, h] = parts(map, entry);
     st.relief = true;
     if (h.relief) return;
-    h.relief = createOverlay("meridian-relief", terrain.paintRelief, 1, allowed, onError);
+    h.relief = createOverlay("meridian-relief", terrain.paintRelief, st.reliefOpacity ?? 1, allowed, onError);
     // Under every other overlay, ours (ruggedness) and other scripts' alike.
     const list = map.overlayMapTypes;
     if (list.insertAt) list.insertAt(0, h.relief);
@@ -1258,7 +1372,13 @@ function createMapStyle(C, terrain, options = {}) {
   // Google's type id -> our style name (the original type picks where the cycle starts).
   const styleOf = id => id === "terrain" ? "terrain" : id === "hybrid" || id === "satellite" ? "satellite" : "road";
 
-  return {setType, setCoverage, setRugged, release, label, next, styleOf, types: ORDER.slice()};
+  function setReliefOpacity(map, entry, opacity) {
+    const [st, h] = parts(map, entry);
+    st.reliefOpacity = Math.max(0.3, Math.min(1, Number(opacity) || 1));
+    h.relief?.setOpacity(st.reliefOpacity);
+  }
+
+  return {setType, setCoverage, setRugged, setReliefOpacity, release, label, next, styleOf, types: ORDER.slice()};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createMapStyle;
@@ -2286,7 +2406,8 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   const PREFS_KEY = 'meridianPublicLayers';
   const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History'};
   const MAP_TYPES = ['road', 'satellite', 'terrain'];
-  const COVERAGE_OPACITY = [20, 40, 60, 80, 100];
+  const COVERAGE_OPACITY = [20, 30, 40, 50, 60, 70, 80, 90, 100];
+  const RELIEF_OPACITY = [30, 40, 50, 60, 70, 80, 90, 100];
   const OLD_OPACITY = [25, 50, 75, 100];
   function preferences(saved) {
     const s = saved && typeof saved === 'object' ? saved : {};
@@ -2304,13 +2425,14 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       ruggedOpacity: OLD_OPACITY.includes(s.ruggedOpacity) ? s.ruggedOpacity : v1 && OLD_OPACITY.includes(s.opacity) ? s.opacity : 0,
       coverage: enabled.coverage && s.coverage === true,
       coverageOpacity: COVERAGE_OPACITY.includes(s.coverageOpacity) ? s.coverageOpacity : 80,
+      reliefOpacity: RELIEF_OPACITY.includes(s.reliefOpacity) ? s.reliefOpacity : 100,
       units: s.units === 'imperial' ? 'imperial' : 'metric'
     };
   }
   const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
   // Map clicks with coverage on search a radius that matches the zoom.
   const clickRadius = metresPerPixel => Math.round(Math.max(50, Math.min(250000, metresPerPixel * 40)));
-  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, preferences, nextMapType, clickRadius};
+  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, RELIEF_OPACITY, preferences, nextMapType, clickRadius};
   root.MeridianPrefs = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -2412,6 +2534,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       if ((all || changed === "style") && (prefs.mapType !== "road" || entry.styled)) {
         entry.styled = true;
         safely("map style", () => mapStyle.setType(map, entry, styleOn() ? prefs.mapType : "road"));
+        safely("shading", () => mapStyle.setReliefOpacity?.(map, entry, prefs.reliefOpacity / 100));
       }
       if (all || changed === "coverage") {
         if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100));
@@ -2484,6 +2607,10 @@ function createRuler(C, attached, getPrefs, drawPanel) {
 .meridian-layers-legend{height:10px;border-radius:5px;margin:8px 0 4px;box-shadow:inset 0 0 0 1px #ffffff38}
 .meridian-layers-scale{display:flex;justify-content:space-between;font-size:11px;color:#c9ccd8}
 .meridian-layers-note{font-size:11px;color:#b9bccb;margin-top:3px}
+.meridian-layers-sliders{display:grid;gap:4px}
+.meridian-layers-slider{display:grid;grid-template-columns:64px 1fr 36px;align-items:center;gap:8px;font-size:11px;color:#d8dae4}
+.meridian-layers-slider input{width:100%;accent-color:#ffcf4a;margin:0}
+.meridian-layers-slider output{text-align:right;font-variant-numeric:tabular-nums;color:#b9bccb}
 .meridian-layers-act{border:1px solid rgba(255,255,255,.18);background:transparent;color:#f2f2f6;border-radius:8px;padding:3px 9px;font:600 11px system-ui,sans-serif;cursor:pointer;margin-left:6px}
 .meridian-layers-act:hover{border-color:#ffcf4a;color:#ffcf4a}
 .meridian-layers-err{color:#ffb5a8;font-size:12px}
@@ -2557,8 +2684,6 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       <b>Show tools</b>
       <div class="meridian-layers-features">${Object.entries(TOOLS).map(([key, label]) =>
         `<label><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}>${label}</label>`).join("")}</div>
-      <label>Coverage opacity <select data-coverage-opacity${coverageReady() ? "" : " disabled"}>${COVERAGE_OPACITY.map(v =>
-        `<option value="${v}"${prefs.coverageOpacity === v ? " selected" : ""}>${v}%</option>`).join("")}</select></label>
       <label>Ruler units <select data-units${prefs.enabled.ruler ? "" : " disabled"}>
         <option value="metric"${prefs.units === "metric" ? " selected" : ""}>Metres / km</option>
         <option value="imperial"${prefs.units === "imperial" ? " selected" : ""}>Feet / miles</option>
@@ -2570,12 +2695,20 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   }
   const coverageReady = () => !!mapStyle && prefs.enabled.coverage;
 
+  const slider = (key, label, value, min) => `<label class="meridian-layers-slider">${label}
+      <input type="range" data-${key} min="${min}" max="100" step="10" value="${value}" aria-label="${label} strength"><output>${value}%</output></label>`;
   function drawPanel(entry) {
     const el = entry.control;
     const info = [];
     const chooser = rounds && F ? F.chooserHtml(rounds, entry.focusRound) : "";
     if (chooser) info.push(`<div>${chooser}</div>`);
-    if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") info.push('<div class="meridian-layers-note">Google terrain is not available here: showing relief shading.</div>');
+    // Strength sliders stay in view while their layer is on.
+    const sliders = [];
+    if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") {
+      sliders.push(slider("relief-opacity", "Shading", prefs.reliefOpacity, 30));
+    }
+    if (coverageOn()) sliders.push(slider("coverage-opacity", "Coverage", prefs.coverageOpacity, 20));
+    if (sliders.length) info.push(`<div class="meridian-layers-sliders">${sliders.join("")}</div>`);
     if (styleOn() && prefs.rugged && terrain) info.push(terrain.legend(true));
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
@@ -2594,7 +2727,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-relief-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -2731,12 +2864,8 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       for (const e of attached.values()) drawPanel(e);
       return;
     }
-    if (target.matches("[data-coverage-opacity]")) {
-      const value = Number(target.value);
-      if (!COVERAGE_OPACITY.includes(value)) return;
-      prefs.coverageOpacity = value;
-      savePrefs();
-      refreshAll("coverage");
+    if (target.matches("[data-coverage-opacity], [data-relief-opacity]")) {
+      setStrength(target, true);
       return;
     }
     if (target.matches("[data-rugged]")) {
@@ -2744,6 +2873,22 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       savePrefs();
       refreshAll("rugged");
     }
+  }
+
+  // Sliders apply while dragging without redrawing the panel (a redraw would
+  // drop the drag); the value is saved when the drag ends.
+  function setStrength(target, save) {
+    const value = Number(target.value);
+    const coverage = target.matches("[data-coverage-opacity]");
+    if (!(coverage ? COVERAGE_OPACITY : P.RELIEF_OPACITY).includes(value)) return;
+    if (coverage) prefs.coverageOpacity = value; else prefs.reliefOpacity = value;
+    const out = target.parentNode?.querySelector?.("output");
+    if (out) out.textContent = value + "%";
+    for (const [map, e] of attached) {
+      if (coverage && coverageOn()) safely("coverage", () => mapStyle?.setCoverage(map, e, true, value / 100));
+      if (!coverage) safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
+    }
+    if (save) savePrefs();
   }
 
   function attach(map) {
@@ -2766,6 +2911,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       }
     });
     control.addEventListener("change", ({target}) => onChange(target));
+    control.addEventListener("input", ({target}) => { if (target.type === "range" && allowed()) setStrength(target, false); });
     entry.listeners.push(map.addListener("click", event => onMapClick(map, entry, event)));
     entry.listeners.push(map.addListener("dblclick", () => { if (ruler.active) entry.current = null; }));
     attached.set(map, entry);

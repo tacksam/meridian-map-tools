@@ -600,13 +600,19 @@ async function check() {
     expect(find(selector).value === value && find(selector) === document.activeElement, 'setting or focus lost: ' + selector);
   };
   select('[data-units]', 'metric');
-  select('[data-coverage-opacity]', '60');
+  // The coverage slider sits in view while coverage is on.
+  const strength = find('[data-coverage-opacity]');
+  expect(strength && strength.type === 'range', 'coverage slider missing');
+  strength.value = '60';
+  strength.dispatchEvent(new Event('input', {bubbles: true}));
+  expect(find('[data-coverage-opacity]') === strength && /60%/.test(strength.parentNode.textContent), 'slider redrew while dragging');
+  strength.dispatchEvent(new Event('change', {bubbles: true}));
   find('[data-rugged]').click();
   await until(() => tiles.dataset.layer === 'meridian-rugged' && tiles.children.length === 8, 'ruggedness overlay');
   find('[data-rugged]').click();
   expect(!tiles.children.length, 'ruggedness stayed');
   find('[data-feature="coverage"]').click();
-  expect(!find('[data-toggle="coverage"]') && !find('#coverage.on') && find('[data-coverage-opacity]').disabled, 'hiding coverage');
+  expect(!find('[data-toggle="coverage"]') && !find('#coverage.on') && !find('[data-coverage-opacity]'), 'hiding coverage');
   find('[data-feature="coverage"]').click();
   expect(find('[data-toggle="coverage"]') && !find('#coverage.on'), 'restoring coverage left it on');
   find('[data-feature="peek"]').click();

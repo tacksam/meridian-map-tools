@@ -33,6 +33,7 @@ ${license}*/
 (function (window, globalThis, module) {
 "use strict";
 if (window.top !== window) return;
+const MERIDIAN_TERRAIN_SOURCE = ${JSON.stringify(sources[0])};
 ${sources.join('\n')}
 })(unsafeWindow, {});
 `;

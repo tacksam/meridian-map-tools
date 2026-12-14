@@ -45,7 +45,7 @@ function createMapStyle(C, terrain, options = {}) {
     const [st, h] = parts(map, entry);
     st.relief = true;
     if (h.relief) return;
-    h.relief = createOverlay("meridian-relief", terrain.paintRelief, 1, allowed, onError);
+    h.relief = createOverlay("meridian-relief", terrain.paintRelief, st.reliefOpacity ?? 1, allowed, onError);
     // Under every other overlay, ours (ruggedness) and other scripts' alike.
     const list = map.overlayMapTypes;
     if (list.insertAt) list.insertAt(0, h.relief);
@@ -195,7 +195,13 @@ function createMapStyle(C, terrain, options = {}) {
   // Google's type id -> our style name (the original type picks where the cycle starts).
   const styleOf = id => id === "terrain" ? "terrain" : id === "hybrid" || id === "satellite" ? "satellite" : "road";
 
-  return {setType, setCoverage, setRugged, release, label, next, styleOf, types: ORDER.slice()};
+  function setReliefOpacity(map, entry, opacity) {
+    const [st, h] = parts(map, entry);
+    st.reliefOpacity = Math.max(0.3, Math.min(1, Number(opacity) || 1));
+    h.relief?.setOpacity(st.reliefOpacity);
+  }
+
+  return {setType, setCoverage, setRugged, setReliefOpacity, release, label, next, styleOf, types: ORDER.slice()};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createMapStyle;

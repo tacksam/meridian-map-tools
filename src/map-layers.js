@@ -5,7 +5,8 @@
   const PREFS_KEY = 'meridianPublicLayers';
   const TOOLS = {style: 'Map style', coverage: 'Coverage', ruler: 'Ruler', plonkit: 'Plonkit', peek: 'Pin peeks', history: 'History'};
   const MAP_TYPES = ['road', 'satellite', 'terrain'];
-  const COVERAGE_OPACITY = [20, 40, 60, 80, 100];
+  const COVERAGE_OPACITY = [20, 30, 40, 50, 60, 70, 80, 90, 100];
+  const RELIEF_OPACITY = [30, 40, 50, 60, 70, 80, 90, 100];
   const OLD_OPACITY = [25, 50, 75, 100];
   function preferences(saved) {
     const s = saved && typeof saved === 'object' ? saved : {};
@@ -23,13 +24,14 @@
       ruggedOpacity: OLD_OPACITY.includes(s.ruggedOpacity) ? s.ruggedOpacity : v1 && OLD_OPACITY.includes(s.opacity) ? s.opacity : 0,
       coverage: enabled.coverage && s.coverage === true,
       coverageOpacity: COVERAGE_OPACITY.includes(s.coverageOpacity) ? s.coverageOpacity : 80,
+      reliefOpacity: RELIEF_OPACITY.includes(s.reliefOpacity) ? s.reliefOpacity : 100,
       units: s.units === 'imperial' ? 'imperial' : 'metric'
     };
   }
   const nextMapType = type => MAP_TYPES[(MAP_TYPES.indexOf(type) + 1) % MAP_TYPES.length];
   // Map clicks with coverage on search a radius that matches the zoom.
   const clickRadius = metresPerPixel => Math.round(Math.max(50, Math.min(250000, metresPerPixel * 40)));
-  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, preferences, nextMapType, clickRadius};
+  const api = {PREFS_KEY, TOOLS, MAP_TYPES, COVERAGE_OPACITY, RELIEF_OPACITY, preferences, nextMapType, clickRadius};
   root.MeridianPrefs = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
@@ -131,6 +133,7 @@
       if ((all || changed === "style") && (prefs.mapType !== "road" || entry.styled)) {
         entry.styled = true;
         safely("map style", () => mapStyle.setType(map, entry, styleOn() ? prefs.mapType : "road"));
+        safely("shading", () => mapStyle.setReliefOpacity?.(map, entry, prefs.reliefOpacity / 100));
       }
       if (all || changed === "coverage") {
         if (coverageOn() || entry.coverage) safely("coverage", () => mapStyle.setCoverage(map, entry, coverageOn(), prefs.coverageOpacity / 100));
@@ -203,6 +206,10 @@
 .meridian-layers-legend{height:10px;border-radius:5px;margin:8px 0 4px;box-shadow:inset 0 0 0 1px #ffffff38}
 .meridian-layers-scale{display:flex;justify-content:space-between;font-size:11px;color:#c9ccd8}
 .meridian-layers-note{font-size:11px;color:#b9bccb;margin-top:3px}
+.meridian-layers-sliders{display:grid;gap:4px}
+.meridian-layers-slider{display:grid;grid-template-columns:64px 1fr 36px;align-items:center;gap:8px;font-size:11px;color:#d8dae4}
+.meridian-layers-slider input{width:100%;accent-color:#ffcf4a;margin:0}
+.meridian-layers-slider output{text-align:right;font-variant-numeric:tabular-nums;color:#b9bccb}
 .meridian-layers-act{border:1px solid rgba(255,255,255,.18);background:transparent;color:#f2f2f6;border-radius:8px;padding:3px 9px;font:600 11px system-ui,sans-serif;cursor:pointer;margin-left:6px}
 .meridian-layers-act:hover{border-color:#ffcf4a;color:#ffcf4a}
 .meridian-layers-err{color:#ffb5a8;font-size:12px}
@@ -276,8 +283,6 @@
       <b>Show tools</b>
       <div class="meridian-layers-features">${Object.entries(TOOLS).map(([key, label]) =>
         `<label><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}>${label}</label>`).join("")}</div>
-      <label>Coverage opacity <select data-coverage-opacity${coverageReady() ? "" : " disabled"}>${COVERAGE_OPACITY.map(v =>
-        `<option value="${v}"${prefs.coverageOpacity === v ? " selected" : ""}>${v}%</option>`).join("")}</select></label>
       <label>Ruler units <select data-units${prefs.enabled.ruler ? "" : " disabled"}>
         <option value="metric"${prefs.units === "metric" ? " selected" : ""}>Metres / km</option>
         <option value="imperial"${prefs.units === "imperial" ? " selected" : ""}>Feet / miles</option>
@@ -289,12 +294,20 @@
   }
   const coverageReady = () => !!mapStyle && prefs.enabled.coverage;
 
+  const slider = (key, label, value, min) => `<label class="meridian-layers-slider">${label}
+      <input type="range" data-${key} min="${min}" max="100" step="10" value="${value}" aria-label="${label} strength"><output>${value}%</output></label>`;
   function drawPanel(entry) {
     const el = entry.control;
     const info = [];
     const chooser = rounds && F ? F.chooserHtml(rounds, entry.focusRound) : "";
     if (chooser) info.push(`<div>${chooser}</div>`);
-    if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") info.push('<div class="meridian-layers-note">Google terrain is not available here: showing relief shading.</div>');
+    // Strength sliders stay in view while their layer is on.
+    const sliders = [];
+    if (styleOn() && entry.style?.relief && prefs.mapType === "terrain") {
+      sliders.push(slider("relief-opacity", "Shading", prefs.reliefOpacity, 30));
+    }
+    if (coverageOn()) sliders.push(slider("coverage-opacity", "Coverage", prefs.coverageOpacity, 20));
+    if (sliders.length) info.push(`<div class="meridian-layers-sliders">${sliders.join("")}</div>`);
     if (styleOn() && prefs.rugged && terrain) info.push(terrain.legend(true));
     if (ruler.active) info.push(`<div><b>Ruler</b>${entry.lines.length ? `<button type="button" class="meridian-layers-act" data-clear>Clear lines</button>` : ""}
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
@@ -313,7 +326,7 @@
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${tools}${tools ? '<span class="meridian-layers-sep" aria-hidden="true"></span>' : ""}${
       button("settings", "Map tools settings", entry.settings, ` aria-expanded="${!!entry.settings}"`)}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-coverage-opacity", "data-relief-opacity", "data-rugged", "data-reset", "data-round"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -450,12 +463,8 @@
       for (const e of attached.values()) drawPanel(e);
       return;
     }
-    if (target.matches("[data-coverage-opacity]")) {
-      const value = Number(target.value);
-      if (!COVERAGE_OPACITY.includes(value)) return;
-      prefs.coverageOpacity = value;
-      savePrefs();
-      refreshAll("coverage");
+    if (target.matches("[data-coverage-opacity], [data-relief-opacity]")) {
+      setStrength(target, true);
       return;
     }
     if (target.matches("[data-rugged]")) {
@@ -463,6 +472,22 @@
       savePrefs();
       refreshAll("rugged");
     }
+  }
+
+  // Sliders apply while dragging without redrawing the panel (a redraw would
+  // drop the drag); the value is saved when the drag ends.
+  function setStrength(target, save) {
+    const value = Number(target.value);
+    const coverage = target.matches("[data-coverage-opacity]");
+    if (!(coverage ? COVERAGE_OPACITY : P.RELIEF_OPACITY).includes(value)) return;
+    if (coverage) prefs.coverageOpacity = value; else prefs.reliefOpacity = value;
+    const out = target.parentNode?.querySelector?.("output");
+    if (out) out.textContent = value + "%";
+    for (const [map, e] of attached) {
+      if (coverage && coverageOn()) safely("coverage", () => mapStyle?.setCoverage(map, e, true, value / 100));
+      if (!coverage) safely("shading", () => mapStyle?.setReliefOpacity?.(map, e, value / 100));
+    }
+    if (save) savePrefs();
   }
 
   function attach(map) {
@@ -485,6 +510,7 @@
       }
     });
     control.addEventListener("change", ({target}) => onChange(target));
+    control.addEventListener("input", ({target}) => { if (target.type === "range" && allowed()) setStrength(target, false); });
     entry.listeners.push(map.addListener("click", event => onMapClick(map, entry, event)));
     entry.listeners.push(map.addListener("dblclick", () => { if (ruler.active) entry.current = null; }));
     attached.set(map, entry);

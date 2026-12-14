@@ -154,6 +154,119 @@ function createTerrain(C) {
       <div class="meridian-layers-note">Mapzen / Tilezen · AWS Open Data</div></div>`;
   }
 
+
+  // ---------- relief in a background worker ----------
+  // Fetching, decoding and shading a tile takes 10-20 ms of script time. On
+  // the page's main thread that freezes the map while it pans or zooms, so the
+  // relief is made in a worker and handed back as a finished bitmap: drawing
+  // it costs next to nothing. Without a worker (tests, old browsers, a page
+  // that forbids blob workers) the main-thread painter below is used.
+  const WORKER_BODY = `
+    const T = self.MeridianTerrain;
+    const table = new Uint32Array(601 * 64);
+    const view = new Uint8ClampedArray(table.buffer);
+    for (let h = 0; h <= 600; h++) for (let s = 0; s < 64; s++)
+      view.set(T.reliefColour(Math.max(1, h * 10), (s + 0.5) / 64), (h * 64 + s) * 4);
+    self.onmessage = async ({data}) => {
+      const {id, z, x, y} = data;
+      try {
+        const res = await fetch('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png', {mode: 'cors', credentials: 'omit'});
+        if (!res.ok) throw new Error('Terrain tile unavailable (' + res.status + ')');
+        const source = await createImageBitmap(await res.blob(), {colorSpaceConversion: 'none'});
+        const read = new OffscreenCanvas(256, 256).getContext('2d', {willReadFrequently: true});
+        read.drawImage(source, 0, 0);
+        source.close();
+        const heights = T.decodeTerrarium(read.getImageData(0, 0, 256, 256).data);
+        const shade = T.tileHillshade(heights, z, y);
+        const image = new ImageData(256, 256);
+        const pixels = new Uint32Array(image.data.buffer);
+        for (let i = 0; i < pixels.length; i++) {
+          const h = heights[i];
+          if (!(h > 0)) continue;
+          pixels[i] = table[Math.min(600, Math.round(h / 10)) * 64 + Math.min(63, Math.floor(shade[i] * 64))];
+          if (h < 6) image.data[i * 4 + 3] = image.data[i * 4 + 3] * h / 6;
+        }
+        const out = new OffscreenCanvas(256, 256);
+        out.getContext('2d').putImageData(image, 0, 0);
+        const bitmap = out.transferToImageBitmap();
+        self.postMessage({id, bitmap}, [bitmap]);
+      } catch (error) {
+        self.postMessage({id, error: String(error && error.message || error)});
+      }
+    };`;
+  let worker = null, workerBroken = false, nextJob = 0;
+  const jobs = new Map();          // id -> {resolve, reject}
+  const bitmaps = new Map();       // source key -> Promise<ImageBitmap>, oldest first
+  function reliefWorker() {
+    if (worker || workerBroken) return worker;
+    try {
+      const page = typeof window !== "undefined" ? window : globalThis;
+      if (typeof MERIDIAN_TERRAIN_SOURCE !== "string" || typeof page.Worker !== "function" || typeof page.OffscreenCanvas !== "function") throw new Error("no worker");
+      const url = page.URL.createObjectURL(new page.Blob([MERIDIAN_TERRAIN_SOURCE + "\n" + WORKER_BODY], {type: "text/javascript"}));
+      worker = new page.Worker(url);
+      setTimeout(() => page.URL.revokeObjectURL(url), 10000);
+      worker.onmessage = ({data}) => {
+        const job = jobs.get(data.id);
+        if (!job) { data.bitmap?.close?.(); return; }
+        jobs.delete(data.id);
+        if (data.bitmap) job.resolve(data.bitmap); else job.reject(new Error(data.error || "Terrain tile failed"));
+      };
+      worker.onerror = event => {
+        event?.preventDefault?.();
+        workerBroken = true;
+        worker = null;
+        for (const job of jobs.values()) job.reject(new Error("Terrain worker stopped"));
+        jobs.clear();
+        bitmaps.clear();
+      };
+    } catch { workerBroken = true; worker = null; }
+    return worker;
+  }
+  function reliefBitmap(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    if (bitmaps.has(key)) {
+      const task = bitmaps.get(key);
+      bitmaps.delete(key);
+      bitmaps.set(key, task);
+      return task;
+    }
+    const id = ++nextJob;
+    const task = new Promise((resolve, reject) => {
+      jobs.set(id, {resolve, reject});
+      worker.postMessage({id, z, x, y});
+    });
+    task.catch(() => { if (bitmaps.get(key) === task) bitmaps.delete(key); });
+    bitmaps.set(key, task);
+    // About 260 KiB of GPU memory each: keep the 160 most recent.
+    while (bitmaps.size > 160) {
+      const [oldKey, old] = bitmaps.entries().next().value;
+      bitmaps.delete(oldKey);
+      old.then(b => b.close?.(), () => {});
+    }
+    return task;
+  }
+  async function paintReliefTile(canvas, x, y, zoom, isCurrent) {
+    if (!reliefWorker()) return paint("relief", canvas, x, y, zoom, isCurrent);
+    if (!isCurrent()) return;
+    const z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z), n = 2 ** z;
+    const sx = Math.floor(x / factor), sy = Math.floor(y / factor);
+    let bitmap;
+    try {
+      bitmap = await reliefBitmap(z, ((sx % n) + n) % n, sy);
+    } catch (error) {
+      if (workerBroken) return paint("relief", canvas, x, y, zoom, isCurrent);
+      if (isCurrent()) throw error;
+      return;
+    }
+    if (!isCurrent()) return;
+    const ctx = canvas.getContext("2d");
+    if (factor === 1) { ctx.drawImage(bitmap, 0, 0); return; }
+    // Beyond zoom 12 one source tile covers several displayed tiles.
+    const part = size / factor;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bitmap, (x % factor) * part, (y % factor) * part, part, part, 0, 0, size, size);
+  }
+
   async function paint(mode, canvas, x, y, zoom, isCurrent) {
     if (!isCurrent()) return;
     const epoch = generation, z = Math.min(maxZoom, zoom), factor = 2 ** (zoom - z);
@@ -211,7 +324,7 @@ function createTerrain(C) {
   }
 
   return {paintElevation: paint.bind(null, "elevation"), paintRugged: paint.bind(null, "rugged"),
-    paintRelief: paint.bind(null, "relief"), legend, stop};
+    paintRelief: paintReliefTile, legend, stop};
 }
 
 if (typeof module !== "undefined" && module.exports) module.exports = createTerrain;
