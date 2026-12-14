@@ -16,6 +16,15 @@ test('checked-in userscript matches source and has install metadata', () => {
   assert.match(header, /@run-at +document-start/);
 });
 
+test('the Greasy Fork copy differs only by leaving out the update URLs', () => {
+  const gf = fs.readFileSync(require.resolve('../userscript/meridian-map-tools.greasyfork.user.js'), 'utf8');
+  assert.equal(gf, build({greasyfork: true}));
+  const lines = s => s.split('\n');
+  const extra = lines(build()).filter(l => !lines(gf).includes(l));
+  assert.deepEqual(extra.map(l => l.split(/\s+/)[1]), ['@downloadURL', '@updateURL']);
+  assert.equal(lines(build()).length - lines(gf).length, 2);
+});
+
 // A small page: GeoGuessr's result marker, one result map and a DOM just big
 // enough for the toolbar. The real bundle runs in it.
 function page(storage = new Map(), {controls = true} = {}) {

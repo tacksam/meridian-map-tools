@@ -1,6 +1,6 @@
-# Meridian Map Tools · 2.0
+# Installing Meridian Map Tools
 
-For unranked study after a guess. Tested on simulated results in Chrome. Live GeoGuessr and userscript-manager compatibility remain unverified.
+For unranked study after a guess. See the README's "Tested" list for what has been checked.
 
 ## Install one file
 
@@ -12,12 +12,13 @@ No developer tools, source ZIP, API keys or extra files are required.
 
 ## Try it
 
-- Click the map button to cycle Road, Satellite and Terrain. Your choice is remembered for the next result.
+- Open the map style menu (the first button) and pick Road, Satellite or Terrain. Your choice is remembered for the next result.
 - Turn on coverage and click a blue line: a Street View panel opens beside the map. Try 3 and 4 to step 100 m, N to face north, the date picker, and Esc to close.
 - Hover the answer pin for its card, then click it to open Street View at the answer.
 - On a game summary, use the 1–5 / All chooser under the toolbar to fit the map to one round.
 - Click the ruler and select points. Double-click to finish a line.
 - Open the book for the answer country's Plonkit guide. The book stays grey without a confirmed country.
+- In the Street View panel, press the bookmark to save the view, then open Saved locations on the toolbar to export it.
 - Start the next round. The toolbar, panel, peeks, coverage, map style and drawings should all disappear, and the map should go back to GeoGuessr's own style. Duels should show tools only on the final summary. If you see anything during play, disable the script and report the screen type and browser without sharing game links or account information.
 
 ## Permissions and privacy
@@ -31,10 +32,10 @@ It contacts:
 - `s3.amazonaws.com` (Mapzen/Tilezen Terrarium) for elevation tiles, only for relief shading or the ruggedness overlay. These requests share the tile coordinates you view.
 - plonkit.net and google.com/maps, only in a new tab when you click those buttons.
 
-It waits for results before reading a copy of GeoGuessr's own game response, makes no extra game requests (one read of your own profile id on a Duels summary), sends no game input, reads Meridian Stats' local history read-only when it is there, and stores only display preferences.
+It waits for results before reading a copy of GeoGuessr's own game response, makes no extra game requests (one read of your own profile id on a Duels summary), sends no game input, and reads Meridian Stats' local history read-only when it is there. It stores display preferences (`meridianPublicLayers`) and saved locations (`meridianMapToolsSaved`) in this browser, and movement paths (`meridianMapToolsPaths`) in the current tab only.
 
 ## Update or remove
 
-Your manager checks this repository's latest release for updates. To update by hand, open the install link again and reload. To remove it, disable or delete the script in the manager and reload. Use **Reset settings** first to restore the saved defaults.
+Installs from GitHub update from this repository's latest release; installs from Greasy Fork update from Greasy Fork. To update by hand, open the install link again and reload. To remove it, disable or delete the script in the manager and reload. Use **Settings → Reset all** first to restore the defaults, and **Saved locations → Clear all** to delete saved spots; movement paths go when the tab closes.
 
 The script includes its MIT licence. Elevation uses Mapzen/Tilezen Terrarium tiles.

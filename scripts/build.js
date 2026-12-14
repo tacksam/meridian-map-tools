@@ -9,20 +9,22 @@ const inputs = [
   'src/sv.js', 'src/streetview-panel.js', 'src/pin-peek.js', 'src/round-focus.js', 'src/saved.js', 'src/path.js',
   'src/ruler.js', 'src/map-layers.js'
 ];
-function build() {
+// greasyfork: the copy Greasy Fork syncs. It leaves out the update URLs so
+// installs from Greasy Fork keep updating from Greasy Fork.
+function build({greasyfork = false} = {}) {
   const license = fs.readFileSync(path.join(__dirname, '../LICENSE'), 'utf8');
   const sources = inputs.map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8'));
   return `// ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
 // @version      ${version}
-// @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
+// @description  After-the-guess review for GeoGuessr: map styles and coverage, Street View of the answer and your guess, ruler, saved spots, movement path and Plonkit guides.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
 // @supportURL   https://github.com/tacksam/meridian-map-tools/issues
-// @downloadURL  https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js
+${greasyfork ? '' : `// @downloadURL  https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js
 // @updateURL    https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js
-// @match        https://www.geoguessr.com/*
+`}// @match        https://www.geoguessr.com/*
 // @run-at       document-start
 // @noframes
 // @grant        unsafeWindow
@@ -43,4 +45,5 @@ module.exports = build;
 module.exports.inputs = inputs;
 if (require.main === module) {
   fs.writeFileSync(path.join(__dirname, '../userscript/meridian-map-tools.user.js'), build());
+  fs.writeFileSync(path.join(__dirname, '../userscript/meridian-map-tools.greasyfork.user.js'), build({greasyfork: true}));
 }

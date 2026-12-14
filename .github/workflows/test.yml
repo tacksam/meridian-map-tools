@@ -14,4 +14,4 @@ jobs:
       - name: Build reproduces the committed userscript
         run: |
           npm run build
-          git diff --exit-code userscript/meridian-map-tools.user.js
+          git diff --exit-code userscript/

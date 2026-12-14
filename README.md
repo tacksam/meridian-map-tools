@@ -1,10 +1,19 @@
 # Meridian Map Tools
 
-**2.0**
+A userscript for reviewing a finished GeoGuessr round on the result map:
+- switch to satellite or terrain;
+- see Street View coverage;
+- open the answer and your guess in a split Street View panel;
+- measure distances;
+- save spots for a practice map;
+- see where you walked;
+- open the answer country's Plonkit guide.
 
-Review a finished GeoGuessr round on the result map. Switch the map to satellite or terrain, see Street View coverage, peek at the answer and your guess in a split Street View panel, measure distances, open the answer country's Plonkit guide, and see how you did near this spot before (with the Meridian Stats userscript).
+With the Meridian Stats userscript, it also shows how you did near this spot before.
 
-**It never shows during a round.** The toolbar appears on round results and game summaries and disappears the moment guessing resumes, taking every layer, drawing and panel with it. Duels show it only on the final summary. For unranked study. This project is independent of GeoGuessr.
+## Fair play
+
+**It only works after the guess.** The toolbar appears on round results and game summaries. It disappears the moment guessing resumes, taking every layer, drawing and panel with it. While you play, it draws nothing and only notes your Street View position, which is what draws your path afterwards. Duels show it only on the final summary. It is meant for unranked study. This project is independent of GeoGuessr and not affiliated with it.
 
 ## Install
 
@@ -16,7 +25,14 @@ The installer is the only file you need. See [installation, permissions and remo
 
 ![The toolbar on a synthetic game summary: terrain style, Street View coverage, the round chooser and a pin peek card](docs/map-tools.png)
 
-The screenshots show the real userscript on a simulated result page in Chrome, with Google Maps stood in for by a local stand-in (the Street View image is painted). **Live GeoGuessr, Tampermonkey, Violentmonkey and Better Breakdown still need testing.**
+The screenshots show the real userscript on a simulated result page in Chrome. A local stand-in replaces Google Maps, and the Street View image is painted.
+
+### Tested
+
+- **Tested:** live GeoGuessr singleplayer results and summaries on a desktop browser with Tampermonkey; the full toolbar, panel and pin behaviour on the simulated page in Chrome at phone, tablet and desktop sizes, on every change.
+- **Not yet tested:** Firefox, Violentmonkey, duel and challenge summaries, importing the export into Map Making App, and running next to Better Breakdown.
+
+If something misbehaves, [open an issue](https://github.com/tacksam/meridian-map-tools/issues) with the screen type and browser. Please share no game links or account details.
 
 ## The toolbar
 
@@ -95,7 +111,14 @@ It reads GeoGuessr's own game response for the round you just finished (no extra
 
 ## Rebuild from source
 
-Developers can run `npm run build` and `npm test` with Node.js 22 or later. No dependency installation is needed. The build writes `userscript/meridian-map-tools.user.js`. `npm run check:map` runs the bundle on a simulated result page in headless Chrome at phone, tablet and desktop sizes (`-- --screenshot` rewrites the pictures in `docs/`). Set `CHROME_BIN` to use another Chromium executable.
+Developers can run `npm run build` and `npm test` with Node.js 22 or later. No dependency installation is needed. The build writes `userscript/meridian-map-tools.user.js` and the Greasy Fork copy `userscript/meridian-map-tools.greasyfork.user.js`, which is the same script without the GitHub update URLs. `npm run check:map` runs the bundle on a simulated result page in headless Chrome at phone, tablet and desktop sizes (`-- --screenshot` rewrites the pictures in `docs/`). Set `CHROME_BIN` to use another Chromium executable.
+
+## Changes
+
+- **2.3:** a separate Greasy Fork copy; 2.x becomes the main release.
+- **2.2:** a clearer toolbar with quick labels, a map style menu, one menu at a time, settings grouped by tool, and a grouped Street View bar. Clicking GeoGuessr's own pins opens this Street View. Saved spots are named after the place.
+- **2.1:** saved locations with Map Making App export, and the movement path.
+- **2.0:** coverage, the Street View panel, pin peeks, relief shading, round chooser, and your history near here.
 
 ## Credits
 

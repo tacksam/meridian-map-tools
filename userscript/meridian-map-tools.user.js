@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.2.1
-// @description  Review terrain, measure distances and open Plonkit guides after a GeoGuessr guess.
+// @version      2.3.0
+// @description  After-the-guess review for GeoGuessr: map styles and coverage, Street View of the answer and your guess, ruler, saved spots, movement path and Plonkit guides.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
 // @supportURL   https://github.com/tacksam/meridian-map-tools/issues
