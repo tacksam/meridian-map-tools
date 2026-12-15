@@ -31,6 +31,7 @@
       units: s.units === 'imperial' ? 'imperial' : 'metric',
       coverageHintSeen: s.coverageHintSeen === true,
       recordPath: s.recordPath !== false,
+      hideBar: s.hideBar !== false,
       showPath: s.showPath !== false
     };
   }
@@ -113,7 +114,7 @@
   }
 
   // ---------- page state ----------
-  const visible = el => { if (!el?.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
+  const visible = el => { if (!el?.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (getComputedStyle(el).visibility !== "hidden" || !!el.closest("[data-meridian-hidden]")); };
   function pageState() {
     return {
       get guessing() { return [...document.querySelectorAll('[data-qa="perform-guess"]')].some(visible); },
@@ -275,6 +276,7 @@
   // ---------- control ----------
   // One calm dark row of round buttons; notes and settings show under it.
   const CSS = `
+[data-meridian-hidden]{visibility:hidden!important}
 .meridian-layers{position:relative;margin:10px;z-index:1;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .meridian-layers.meridian-free{position:absolute;top:0;left:0;margin:0;z-index:9999}
 .meridian-layers *{box-sizing:border-box;text-transform:none;letter-spacing:normal}
@@ -426,6 +428,7 @@
       <section><h4>Coverage</h4>${row("Show from", select("data-coverage-zoom", prefs.enabled.coverage, [[0, "Any zoom"], [6, "Country"], [8, "Region"], [11, "City"]], prefs.coverageZoom), "Hidden when zoomed out further.")}</section>
       <section><h4>Ruler</h4>${row("Units", select("data-units", prefs.enabled.ruler, [["metric", "Metres / km"], ["imperial", "Feet / miles"]], prefs.units))}</section>
       <section><h4>Movement path</h4>${row("Record during rounds", `<input type="checkbox" class="meridian-layers-switch" data-record-path${prefs.recordPath ? " checked" : ""}${prefs.enabled.path && paths ? "" : " disabled"}>`, "Kept in this browser tab only.")}</section>
+      <section><h4>Result page</h4>${row("Hide GeoGuessr's bottom bar", `<input type="checkbox" class="meridian-layers-switch" data-hide-bar${prefs.hideBar ? " checked" : ""}>`, "Space still goes to the next round.")}</section>
       <section><h4>Toolbar buttons</h4><div class="meridian-layers-chips">${Object.entries(TOOLS).map(([key, label]) =>
         `<label class="meridian-layers-chip"><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}><span>${label}</span></label>`).join("")}</div></section>
       <div class="meridian-layers-foot"><button type="button" class="meridian-layers-act" data-reset>Reset all</button>
@@ -473,7 +476,7 @@
     entry.tips?.hide();
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${groups.join('<span class="meridian-layers-sep" aria-hidden="true"></span>')}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path", "data-maptype", "data-close"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path", "data-hide-bar", "data-maptype", "data-close"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -612,6 +615,12 @@
       refreshAll();
       return;
     }
+    if (target.matches("[data-hide-bar]")) {
+      prefs.hideBar = !!target.checked;
+      savePrefs();
+      syncBar();
+      return;
+    }
     if (target.matches("[data-record-path]")) {
       prefs.recordPath = !!target.checked;
       if (!prefs.recordPath) paths?.clear();
@@ -713,6 +722,40 @@
     if (!attached.size) { terrain?.stop(); syncToolFlag(); }
   }
 
+  // ---------- GeoGuessr's bottom bar ----------
+  // The bar (Play again, Breakdown, the score) floats over the bottom of the
+  // result map. While our tools are on the map it is hidden; GeoGuessr's own
+  // Space key still goes on. visible() still counts what is inside it.
+  let hiddenBar = null;
+  function findBar(div) {
+    if (typeof document.elementFromPoint !== "function" || typeof div.getBoundingClientRect !== "function") return null;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (div.getBoundingClientRect().bottom < vh - 4) return null; // the map stops above it
+    let found = null, hits = 0;
+    for (const f of [0.2, 0.5, 0.8]) {
+      let e = document.elementFromPoint(vw * f, vh - 3);
+      if (!e || div.contains(e) || e.closest(".meridian-sv")) continue;
+      while (e.parentElement && e.parentElement !== document.body && getComputedStyle(e).position !== "fixed") e = e.parentElement;
+      if (getComputedStyle(e).position !== "fixed" || e.contains(div)) continue;
+      const b = e.getBoundingClientRect();
+      if (b.width < vw * 0.5 || b.bottom < vh - 4 || b.height > vh * 0.4) continue;
+      if (found && found !== e) continue;
+      found = e;
+      hits++;
+    }
+    return hits >= 2 ? found : null;
+  }
+  function syncBar() {
+    const want = prefs.hideBar && attached.size > 0 && allowed();
+    if (hiddenBar && (!want || !hiddenBar.isConnected)) { hiddenBar.removeAttribute("data-meridian-hidden"); hiddenBar = null; }
+    if (!want || hiddenBar) return;
+    for (const map of attached.keys()) {
+      const div = map.getDiv?.();
+      const bar = div && findBar(div);
+      if (bar) { bar.setAttribute("data-meridian-hidden", ""); hiddenBar = bar; return; }
+    }
+  }
+
   // ---------- follow the page ----------
   function followPage() {
     syncRounds();
@@ -730,6 +773,7 @@
       const relief = !!entry.style?.relief;
       if (relief !== !!entry.shownRelief) { entry.shownRelief = relief; drawPanel(entry); }
     }
+    safely("bottom bar", syncBar);
   }
   // Remove active tools before the browser paints a transition back to play.
   // Google rewrites thousands of tile and marker styles while the map zooms:

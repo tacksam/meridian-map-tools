@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.3.1
+// @version      2.4.0
 // @description  After-the-guess review for GeoGuessr: map styles and coverage, Street View of the answer and your guess, ruler, saved spots, movement path and Plonkit guides.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -1697,6 +1697,7 @@ else globalThis.createMapStyle = createMapStyle;
       proto.getContext = wrapped;
     }
   } catch {}
+  const SHOT = {width: 1920, height: 1080};
   const clampSplit = v => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(25, Math.min(75, Math.round(n))) : 50; };
   // Side by side on wide maps, stacked on narrow ones.
   const layoutFor = (width, height) => width >= 600 || width > height * 1.6 ? 'side' : 'bottom';
@@ -1799,7 +1800,7 @@ else globalThis.createMapStyle = createMapStyle;
     <button type="button" class="meridian-sv-btn" data-sv="start" data-tip="Back to where you started" aria-label="Back to start">${ICONS.start}</button>
     <span class="meridian-sv-sep" aria-hidden="true"></span>
     <button type="button" class="meridian-sv-btn" data-sv="save" data-tip="Save this view" aria-label="Save this view" aria-pressed="false">${ICONS.save}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy a 1920×1080 screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
     <span class="meridian-sv-more">
       <button type="button" class="meridian-sv-btn" data-sv="more" data-tip="More" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${ICONS.more}</button>
       <span class="meridian-sv-menu" role="menu" hidden>
@@ -2032,17 +2033,68 @@ else globalThis.createMapStyle = createMapStyle;
     // Street View draws with WebGL. Its pixels can only be read back when the
     // context keeps its drawing buffer, which keepPixels asks for while the
     // panel is open (see the getContext wrapper below).
-    function screenshot(save) {
-      const canvas = state.el.querySelector('.meridian-sv-view canvas');
-      if (!canvas || !canvas.width) { status('Screenshot unavailable'); return; }
-      let blob;
+    // A screenshot is a 1920×1080 photo of the current view, whatever the
+    // panel's size: a second panorama renders it off screen, then goes away.
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    function toPng(canvas) {
+      const out = doc.createElement('canvas');
+      out.width = SHOT.width;
+      out.height = SHOT.height;
+      out.getContext('2d').drawImage(canvas, 0, 0, out.width, out.height);
+      return new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
+    }
+    // Wait until the picture stops changing (tiles loaded), at most 8 s.
+    async function drawn(box) {
+      const probe = doc.createElement('canvas');
+      probe.width = 48; probe.height = 27;
+      const ctx = probe.getContext('2d', {willReadFrequently: true});
+      let last = '', same = 0;
+      for (let t = 0; t < 8000; t += 250) {
+        await sleep(250);
+        const c = [...box.querySelectorAll('canvas')].find(c => c.width >= 100);
+        if (!c) continue;
+        ctx.clearRect(0, 0, 48, 27);
+        ctx.drawImage(c, 0, 0, 48, 27);
+        const px = ctx.getImageData(0, 0, 48, 27).data;
+        const key = px.join(',');
+        const blank = !px.some((v, i) => i % 4 !== 3 && v);
+        same = key === last && !blank && t >= 750 ? same + 1 : 0;
+        last = key;
+        if (same >= 2) return c;
+      }
+      const c = [...box.querySelectorAll('canvas')].find(c => c.width >= 100);
+      if (!c) throw new Error('no picture');
+      return c;
+    }
+    async function photo() {
+      const M = maps();
+      const v = view();
+      if (!M?.StreetViewPanorama || !v.panoId) throw new Error('no panorama');
+      const dpr = win.devicePixelRatio || 1;
+      const box = doc.createElement('div');
+      box.className = 'meridian-sv-shot';
+      box.setAttribute('aria-hidden', 'true');
+      box.style.cssText = `position:fixed;left:0;top:0;width:${SHOT.width / dpr}px;height:${SHOT.height / dpr}px;transform:translateX(-300vw);pointer-events:none`;
+      (doc.body || doc.documentElement).appendChild(box);
+      let pano = null;
       try {
-        const out = doc.createElement('canvas');
-        out.width = canvas.width;
-        out.height = canvas.height;
-        out.getContext('2d').drawImage(canvas, 0, 0);
-        blob = new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
-      } catch { status('Screenshot unavailable'); return; }
+        pano = new M.StreetViewPanorama(box, {
+          pano: v.panoId, pov: {heading: Number(v.heading) || 0, pitch: Number(v.pitch) || 0}, zoom: Number(v.zoom) || 0,
+          visible: true, disableDefaultUI: true, showRoadLabels: false, clickToGo: false, linksControl: false,
+          motionTracking: false, motionTrackingControl: false, scrollwheel: false
+        });
+        return await toPng(await drawn(box));
+      } finally {
+        try { pano?.setVisible?.(false); } catch {}
+        box.remove();
+      }
+    }
+    function screenshot(save) {
+      if (!state) return;
+      status('Taking screenshot…');
+      let blob;
+      try { blob = photo(); } catch { blob = Promise.reject(new Error('unavailable')); }
+      blob.catch?.(() => {});
       if (save) {
         blob.then(b => {
           const a = doc.createElement('a');
@@ -2050,14 +2102,14 @@ else globalThis.createMapStyle = createMapStyle;
           a.download = 'street-view.png';
           a.click();
           setTimeout(() => win.URL.revokeObjectURL(a.href), 1000);
-          status('Screenshot saved');
+          status('Screenshot saved · 1920×1080');
         }, () => status('Screenshot failed'));
         return;
       }
       // Hand the clipboard a promise so the click still counts as the user's.
       try {
         win.navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})])
-          .then(() => status('Screenshot copied'), () => status('Copy failed: Shift-click saves it instead'));
+          .then(() => status('Screenshot copied · 1920×1080'), () => status('Copy failed: Shift-click saves it instead'));
       } catch { status('Copy failed: Shift-click saves it instead'); }
     }
     function fullscreen() {
@@ -2193,7 +2245,7 @@ else globalThis.createMapStyle = createMapStyle;
       get split() { return split; }, setSplit};
   }
 
-  const api = {createPanel, keyAction, clampSplit, layoutFor};
+  const api = {createPanel, keyAction, clampSplit, layoutFor, SHOT};
   root.MeridianPanel = api;
   root.createPanel = createPanel;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -2831,6 +2883,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       units: s.units === 'imperial' ? 'imperial' : 'metric',
       coverageHintSeen: s.coverageHintSeen === true,
       recordPath: s.recordPath !== false,
+      hideBar: s.hideBar !== false,
       showPath: s.showPath !== false
     };
   }
@@ -2913,7 +2966,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   }
 
   // ---------- page state ----------
-  const visible = el => { if (!el?.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
+  const visible = el => { if (!el?.isConnected) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (getComputedStyle(el).visibility !== "hidden" || !!el.closest("[data-meridian-hidden]")); };
   function pageState() {
     return {
       get guessing() { return [...document.querySelectorAll('[data-qa="perform-guess"]')].some(visible); },
@@ -3075,6 +3128,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   // ---------- control ----------
   // One calm dark row of round buttons; notes and settings show under it.
   const CSS = `
+[data-meridian-hidden]{visibility:hidden!important}
 .meridian-layers{position:relative;margin:10px;z-index:1;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .meridian-layers.meridian-free{position:absolute;top:0;left:0;margin:0;z-index:9999}
 .meridian-layers *{box-sizing:border-box;text-transform:none;letter-spacing:normal}
@@ -3226,6 +3280,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       <section><h4>Coverage</h4>${row("Show from", select("data-coverage-zoom", prefs.enabled.coverage, [[0, "Any zoom"], [6, "Country"], [8, "Region"], [11, "City"]], prefs.coverageZoom), "Hidden when zoomed out further.")}</section>
       <section><h4>Ruler</h4>${row("Units", select("data-units", prefs.enabled.ruler, [["metric", "Metres / km"], ["imperial", "Feet / miles"]], prefs.units))}</section>
       <section><h4>Movement path</h4>${row("Record during rounds", `<input type="checkbox" class="meridian-layers-switch" data-record-path${prefs.recordPath ? " checked" : ""}${prefs.enabled.path && paths ? "" : " disabled"}>`, "Kept in this browser tab only.")}</section>
+      <section><h4>Result page</h4>${row("Hide GeoGuessr's bottom bar", `<input type="checkbox" class="meridian-layers-switch" data-hide-bar${prefs.hideBar ? " checked" : ""}>`, "Space still goes to the next round.")}</section>
       <section><h4>Toolbar buttons</h4><div class="meridian-layers-chips">${Object.entries(TOOLS).map(([key, label]) =>
         `<label class="meridian-layers-chip"><input type="checkbox" data-feature="${key}"${prefs.enabled[key] ? " checked" : ""}${has[key] === false ? " disabled" : ""}><span>${label}</span></label>`).join("")}</div></section>
       <div class="meridian-layers-foot"><button type="button" class="meridian-layers-act" data-reset>Reset all</button>
@@ -3273,7 +3328,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     entry.tips?.hide();
     el.innerHTML = `<div class="meridian-layers-row" role="toolbar" aria-label="Meridian map tools">${groups.join('<span class="meridian-layers-sep" aria-hidden="true"></span>')}</div><div class="meridian-layers-info">${info.join("")}</div>`;
     if (focus) {
-      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path", "data-maptype", "data-close"].find(name => focus.hasAttribute(name));
+      const field = ["data-toggle", "data-feature", "data-clear", "data-units", "data-relief-opacity", "data-coverage-opacity", "data-coverage-zoom", "data-rugged", "data-reset", "data-round", "data-record-path", "data-hide-bar", "data-maptype", "data-close"].find(name => focus.hasAttribute(name));
       const target = field ? [...el.querySelectorAll("[" + field + "]")].find(node => node.getAttribute(field) === focus.getAttribute(field)) : el.querySelector("a");
       target?.focus({preventScroll: true});
     }
@@ -3412,6 +3467,12 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       refreshAll();
       return;
     }
+    if (target.matches("[data-hide-bar]")) {
+      prefs.hideBar = !!target.checked;
+      savePrefs();
+      syncBar();
+      return;
+    }
     if (target.matches("[data-record-path]")) {
       prefs.recordPath = !!target.checked;
       if (!prefs.recordPath) paths?.clear();
@@ -3513,6 +3574,40 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     if (!attached.size) { terrain?.stop(); syncToolFlag(); }
   }
 
+  // ---------- GeoGuessr's bottom bar ----------
+  // The bar (Play again, Breakdown, the score) floats over the bottom of the
+  // result map. While our tools are on the map it is hidden; GeoGuessr's own
+  // Space key still goes on. visible() still counts what is inside it.
+  let hiddenBar = null;
+  function findBar(div) {
+    if (typeof document.elementFromPoint !== "function" || typeof div.getBoundingClientRect !== "function") return null;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (div.getBoundingClientRect().bottom < vh - 4) return null; // the map stops above it
+    let found = null, hits = 0;
+    for (const f of [0.2, 0.5, 0.8]) {
+      let e = document.elementFromPoint(vw * f, vh - 3);
+      if (!e || div.contains(e) || e.closest(".meridian-sv")) continue;
+      while (e.parentElement && e.parentElement !== document.body && getComputedStyle(e).position !== "fixed") e = e.parentElement;
+      if (getComputedStyle(e).position !== "fixed" || e.contains(div)) continue;
+      const b = e.getBoundingClientRect();
+      if (b.width < vw * 0.5 || b.bottom < vh - 4 || b.height > vh * 0.4) continue;
+      if (found && found !== e) continue;
+      found = e;
+      hits++;
+    }
+    return hits >= 2 ? found : null;
+  }
+  function syncBar() {
+    const want = prefs.hideBar && attached.size > 0 && allowed();
+    if (hiddenBar && (!want || !hiddenBar.isConnected)) { hiddenBar.removeAttribute("data-meridian-hidden"); hiddenBar = null; }
+    if (!want || hiddenBar) return;
+    for (const map of attached.keys()) {
+      const div = map.getDiv?.();
+      const bar = div && findBar(div);
+      if (bar) { bar.setAttribute("data-meridian-hidden", ""); hiddenBar = bar; return; }
+    }
+  }
+
   // ---------- follow the page ----------
   function followPage() {
     syncRounds();
@@ -3530,6 +3625,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       const relief = !!entry.style?.relief;
       if (relief !== !!entry.shownRelief) { entry.shownRelief = relief; drawPanel(entry); }
     }
+    safely("bottom bar", syncBar);
   }
   // Remove active tools before the browser paints a transition back to play.
   // Google rewrites thousands of tile and marker styles while the map zooms:

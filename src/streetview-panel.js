@@ -31,6 +31,7 @@
       proto.getContext = wrapped;
     }
   } catch {}
+  const SHOT = {width: 1920, height: 1080};
   const clampSplit = v => { const n = Number(v); return Number.isFinite(n) && v !== '' && v !== null ? Math.max(25, Math.min(75, Math.round(n))) : 50; };
   // Side by side on wide maps, stacked on narrow ones.
   const layoutFor = (width, height) => width >= 600 || width > height * 1.6 ? 'side' : 'bottom';
@@ -133,7 +134,7 @@
     <button type="button" class="meridian-sv-btn" data-sv="start" data-tip="Back to where you started" aria-label="Back to start">${ICONS.start}</button>
     <span class="meridian-sv-sep" aria-hidden="true"></span>
     <button type="button" class="meridian-sv-btn" data-sv="save" data-tip="Save this view" aria-label="Save this view" aria-pressed="false">${ICONS.save}</button>
-    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
+    <button type="button" class="meridian-sv-btn" data-sv="shot" data-tip="Copy a 1920×1080 screenshot · Shift-click saves a PNG" aria-label="Copy screenshot">${ICONS.shot}</button>
     <span class="meridian-sv-more">
       <button type="button" class="meridian-sv-btn" data-sv="more" data-tip="More" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${ICONS.more}</button>
       <span class="meridian-sv-menu" role="menu" hidden>
@@ -366,17 +367,68 @@
     // Street View draws with WebGL. Its pixels can only be read back when the
     // context keeps its drawing buffer, which keepPixels asks for while the
     // panel is open (see the getContext wrapper below).
-    function screenshot(save) {
-      const canvas = state.el.querySelector('.meridian-sv-view canvas');
-      if (!canvas || !canvas.width) { status('Screenshot unavailable'); return; }
-      let blob;
+    // A screenshot is a 1920×1080 photo of the current view, whatever the
+    // panel's size: a second panorama renders it off screen, then goes away.
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    function toPng(canvas) {
+      const out = doc.createElement('canvas');
+      out.width = SHOT.width;
+      out.height = SHOT.height;
+      out.getContext('2d').drawImage(canvas, 0, 0, out.width, out.height);
+      return new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
+    }
+    // Wait until the picture stops changing (tiles loaded), at most 8 s.
+    async function drawn(box) {
+      const probe = doc.createElement('canvas');
+      probe.width = 48; probe.height = 27;
+      const ctx = probe.getContext('2d', {willReadFrequently: true});
+      let last = '', same = 0;
+      for (let t = 0; t < 8000; t += 250) {
+        await sleep(250);
+        const c = [...box.querySelectorAll('canvas')].find(c => c.width >= 100);
+        if (!c) continue;
+        ctx.clearRect(0, 0, 48, 27);
+        ctx.drawImage(c, 0, 0, 48, 27);
+        const px = ctx.getImageData(0, 0, 48, 27).data;
+        const key = px.join(',');
+        const blank = !px.some((v, i) => i % 4 !== 3 && v);
+        same = key === last && !blank && t >= 750 ? same + 1 : 0;
+        last = key;
+        if (same >= 2) return c;
+      }
+      const c = [...box.querySelectorAll('canvas')].find(c => c.width >= 100);
+      if (!c) throw new Error('no picture');
+      return c;
+    }
+    async function photo() {
+      const M = maps();
+      const v = view();
+      if (!M?.StreetViewPanorama || !v.panoId) throw new Error('no panorama');
+      const dpr = win.devicePixelRatio || 1;
+      const box = doc.createElement('div');
+      box.className = 'meridian-sv-shot';
+      box.setAttribute('aria-hidden', 'true');
+      box.style.cssText = `position:fixed;left:0;top:0;width:${SHOT.width / dpr}px;height:${SHOT.height / dpr}px;transform:translateX(-300vw);pointer-events:none`;
+      (doc.body || doc.documentElement).appendChild(box);
+      let pano = null;
       try {
-        const out = doc.createElement('canvas');
-        out.width = canvas.width;
-        out.height = canvas.height;
-        out.getContext('2d').drawImage(canvas, 0, 0);
-        blob = new Promise((resolve, reject) => out.toBlob(b => b ? resolve(b) : reject(new Error('empty')), 'image/png'));
-      } catch { status('Screenshot unavailable'); return; }
+        pano = new M.StreetViewPanorama(box, {
+          pano: v.panoId, pov: {heading: Number(v.heading) || 0, pitch: Number(v.pitch) || 0}, zoom: Number(v.zoom) || 0,
+          visible: true, disableDefaultUI: true, showRoadLabels: false, clickToGo: false, linksControl: false,
+          motionTracking: false, motionTrackingControl: false, scrollwheel: false
+        });
+        return await toPng(await drawn(box));
+      } finally {
+        try { pano?.setVisible?.(false); } catch {}
+        box.remove();
+      }
+    }
+    function screenshot(save) {
+      if (!state) return;
+      status('Taking screenshot…');
+      let blob;
+      try { blob = photo(); } catch { blob = Promise.reject(new Error('unavailable')); }
+      blob.catch?.(() => {});
       if (save) {
         blob.then(b => {
           const a = doc.createElement('a');
@@ -384,14 +436,14 @@
           a.download = 'street-view.png';
           a.click();
           setTimeout(() => win.URL.revokeObjectURL(a.href), 1000);
-          status('Screenshot saved');
+          status('Screenshot saved · 1920×1080');
         }, () => status('Screenshot failed'));
         return;
       }
       // Hand the clipboard a promise so the click still counts as the user's.
       try {
         win.navigator.clipboard.write([new win.ClipboardItem({'image/png': blob})])
-          .then(() => status('Screenshot copied'), () => status('Copy failed: Shift-click saves it instead'));
+          .then(() => status('Screenshot copied · 1920×1080'), () => status('Copy failed: Shift-click saves it instead'));
       } catch { status('Copy failed: Shift-click saves it instead'); }
     }
     function fullscreen() {
@@ -527,7 +579,7 @@
       get split() { return split; }, setSplit};
   }
 
-  const api = {createPanel, keyAction, clampSplit, layoutFor};
+  const api = {createPanel, keyAction, clampSplit, layoutFor, SHOT};
   root.MeridianPanel = api;
   root.createPanel = createPanel;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

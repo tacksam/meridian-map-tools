@@ -771,6 +771,22 @@ async function check() {
   find('[data-reset]').click();
   expect(find('[data-units]').value === 'metric' && map.getMapTypeId() === 'roadmap' && !find('#coverage.on'), 'reset');
   toggle('settings');
+  // GeoGuessr's full-width bottom bar is hidden over the map, Play again
+  // inside it included, without the tools taking that as the end of the result.
+  const ggBar = document.createElement('div');
+  ggBar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:70px;background:#2a1a5e;z-index:5';
+  ggBar.append(find('[data-qa="play-again-button"]'));
+  document.body.append(ggBar);
+  await until(() => ggBar.hasAttribute('data-meridian-hidden'), 'bottom bar not hidden');
+  expect(getComputedStyle(ggBar).visibility === 'hidden', 'bottom bar still visible');
+  await sleep(700);
+  expect(toolbar() && ggBar.hasAttribute('data-meridian-hidden'), 'hiding the bar ended the result');
+  toggle('settings');
+  find('[data-hide-bar]').click();
+  expect(!ggBar.hasAttribute('data-meridian-hidden'), 'bar setting off');
+  find('[data-hide-bar]').click();
+  await until(() => ggBar.hasAttribute('data-meridian-hidden'), 'bar setting on');
+  toggle('settings');
   const bounds = toolbar().getBoundingClientRect(), box = map.getDiv().getBoundingClientRect();
   expect(bounds.right <= box.right && bounds.bottom <= box.bottom && toolbar().scrollWidth <= toolbar().clientWidth, 'clipped toolbar');
   document.body.dataset.test = 'pass';

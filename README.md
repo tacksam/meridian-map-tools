@@ -46,7 +46,7 @@ Hover or focus any button for a quick label. One menu (map style, saved location
 | Movement path | Shows where you walked in Street View during the round (dashed orange, a dot where you stopped). Only appears when there is a path. |
 | Saved locations | Your saved views, with export for Map Making App. The badge shows how many. |
 | Plonkit | Opens the answer country's Plonkit guide (on a summary: the round you chose). Grey when the answer country is unknown. |
-| Settings | Grouped by tool: from which zoom coverage shows, ruler units, movement recording, and which toolbar buttons appear. Reset all is at the bottom. |
+| Settings | Grouped by tool: from which zoom coverage shows, ruler units, movement recording, whether GeoGuessr's bottom bar is hidden over the result map (Space still goes to the next round), and which toolbar buttons appear. Reset all is at the bottom. |
 
 On a game summary a round chooser (1–5, All) appears under the toolbar and fits the map to that round's guess and answer. It never hides GeoGuessr's own pins.
 
@@ -65,7 +65,7 @@ A split view inside the result map: beside it on wide screens, below it on narro
 | Face north | N |
 | Back to where you started | |
 | Save this view to your locations | |
-| Copy a screenshot (Shift-click saves a PNG) | |
+| Copy a 1920×1080 screenshot of the view, whatever the panel size (Shift-click saves a PNG) | |
 | More (⋯): open in Google Maps, copy that link | |
 | Fullscreen | |
 | Close | Esc |
@@ -115,6 +115,7 @@ Developers can run `npm run build` and `npm test` with Node.js 22 or later. No d
 
 ## Changes
 
+- **2.4:** GeoGuessr's bottom bar (Play again, Breakdown, the score) no longer covers the result map: it is hidden while the tools are on, Space still continues, and Settings brings it back. Screenshots are 1920×1080 photos of the view.
 - **2.3:** a separate Greasy Fork copy; 2.x becomes the main release.
 - **2.2:** a clearer toolbar with quick labels, a map style menu, one menu at a time, settings grouped by tool, and a grouped Street View bar. Clicking GeoGuessr's own pins opens this Street View. Saved spots are named after the place.
 - **2.1:** saved locations with Map Making App export, and the movement path.
