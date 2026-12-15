@@ -236,7 +236,11 @@ function fixture() {
     constructor() { this.points = []; }
     extend(p) { this.points.push(plain(p)); return this; }
   }
+  // Like google.maps.MVCObject: values go through set()/get(), and setMap()
+  // is set('map', map). A subclass that overrides set() breaks, as on Google.
   class Events {
+    set(key, value) { (this._v ||= {})[key] = value; this[key + '_changed']?.(); }
+    get(key) { return this._v?.[key]; }
     addListener(name, fn) { (this._h ||= {})[name] ||= []; this._h[name].push(fn); return {remove: () => { this._h[name] = this._h[name].filter(f => f !== fn); }}; }
     _fire(name, ...args) { for (const fn of [...(this._h?.[name] || [])]) fn(...args); }
   }
@@ -305,11 +309,13 @@ function fixture() {
   const redraw = () => { for (const o of overlays) o.draw(); };
   class OverlayView extends Events {
     static preventMapHitsAndGesturesFrom(el) { for (const t of ['click', 'dblclick', 'mousedown']) el.addEventListener(t, e => e.stopPropagation()); }
-    setMap(map) {
+    setMap(map) { this.set('map', map || null); }
+    map_changed() {
+      const map = this.get('map');
       if (this._map) { overlays.delete(this); this.onRemove?.(); this._map = null; }
       if (map) { this._map = map; overlays.add(this); this.onAdd?.(); this.draw?.(); }
     }
-    getMap() { return this._map; }
+    getMap() { return this.get('map'); }
     getPanes() { return this._map ? {overlayLayer: $('overlayLayer'), overlayMouseTarget: $('overlayMouseTarget'), floatPane: $('floatPane')} : null; }
     getProjection() {
       return {

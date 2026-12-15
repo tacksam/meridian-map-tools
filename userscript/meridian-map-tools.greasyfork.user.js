@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.3.0
+// @version      2.3.1
 // @description  After-the-guess review for GeoGuessr: map styles and coverage, Street View of the answer and your guess, ruler, saved spots, movement path and Plonkit guides.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -2300,7 +2300,10 @@ else globalThis.createMapStyle = createMapStyle;
           this.pane = panes.overlayMouseTarget || panes.floatPane;
           this.render();
         }
-        set(targets) { this.targets = targets; if (this.pane) this.render(); }
+        // Not named set(): OverlayView is an MVCObject, whose setMap() calls
+        // this.set('map', map). Overriding set() meant the overlay never joined
+        // the map, so on real Google Maps no targets were ever drawn.
+        setTargets(targets) { this.targets = targets; if (this.pane) this.render(); }
         render() {
           for (const n of this.nodes) n.remove();
           this.nodes = this.targets.map((t, i) => {
@@ -2454,7 +2457,7 @@ else globalThis.createMapStyle = createMapStyle;
         layers.set(map, layer);
       }
       layer.key = key;
-      layer.overlay.set(targets);
+      layer.overlay.setTargets(targets);
       return targets.length;
     }
     function clear(map) {
