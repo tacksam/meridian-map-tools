@@ -9,7 +9,8 @@
 // @match        https://www.geoguessr.com/*
 // @run-at       document-start
 // @noframes
-// @grant        unsafeWindow
+// @grant        none
+// @inject-into  page
 // ==/UserScript==
 
 /*
@@ -3645,4 +3646,4 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   setInterval(followPage, 300);
 })();
 
-})(unsafeWindow, {});
+})(typeof unsafeWindow !== 'undefined' ? unsafeWindow : window, {});

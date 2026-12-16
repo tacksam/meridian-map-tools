@@ -23,7 +23,7 @@ No developer tools, source ZIP, API keys or extra files are required.
 
 ## Permissions and privacy
 
-The script runs on https://www.geoguessr.com/ and requests only `unsafeWindow`, to use the page's own Google Maps objects and observe matching game responses. It has no `@connect` or `@require`, adds no API key and loads no library.
+The script runs on https://www.geoguessr.com/ and asks for no special permissions (`@grant none`). It runs in the page itself (`@inject-into page`), so it can use the page's own Google Maps objects and observe matching game responses; this is what makes it work the same in Firefox and Chrome. It has no `@connect` or `@require`, adds no API key and loads no library.
 
 It contacts:
 

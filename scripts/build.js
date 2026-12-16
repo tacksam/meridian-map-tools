@@ -27,7 +27,8 @@ ${greasyfork ? '' : `// @downloadURL  https://github.com/tacksam/meridian-map-to
 `}// @match        https://www.geoguessr.com/*
 // @run-at       document-start
 // @noframes
-// @grant        unsafeWindow
+// @grant        none
+// @inject-into  page
 // ==/UserScript==
 
 /*
@@ -37,7 +38,7 @@ ${license}*/
 if (window.top !== window) return;
 const MERIDIAN_TERRAIN_SOURCE = ${JSON.stringify(sources[0])};
 ${sources.join('\n')}
-})(unsafeWindow, {});
+})(typeof unsafeWindow !== 'undefined' ? unsafeWindow : window, {});
 `;
 }
 

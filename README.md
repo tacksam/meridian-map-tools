@@ -9,7 +9,7 @@ A userscript for reviewing a finished GeoGuessr round on the result map:
 - see where you walked;
 - open the answer country's Plonkit guide.
 
-With the Meridian Stats userscript, it also shows how you did near this spot before.
+With the Meridian Stats userscript, it also shows how you did near this spot before. **[The simple setup](SETUP.md)** explains the two scripts together, for Firefox or Chrome.
 
 ## Fair play
 

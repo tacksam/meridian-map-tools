@@ -284,10 +284,11 @@ test('page text in the toolbar is escaped', async () => {
   assert.match(p.panel.innerHTML, /Plonkit unavailable/);
 });
 
-test('installer contains only the page access grant, no embedded pack, and updates only from its own release', () => {
+test('installer runs in the page (no grants), no embedded pack, and updates only from its own release', () => {
   const script = build();
   const header = script.split('// ==/UserScript==')[0];
-  assert.deepEqual([...header.matchAll(/^\/\/ @grant\s+(\S+)/gm)].map(m => m[1]), ['unsafeWindow']);
+  assert.deepEqual([...header.matchAll(/^\/\/ @grant\s+(\S+)/gm)].map(m => m[1]), ['none']);
+  assert.match(header, /^\/\/ @inject-into +page$/m);
   assert.match(header, /@license +MIT$/m);
   assert.doesNotMatch(header, /@(connect|require|resource|include)\b/);
   const release = 'https://github.com/tacksam/meridian-map-tools/releases/latest/download/meridian-map-tools.user.js';
