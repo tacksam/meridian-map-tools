@@ -532,6 +532,26 @@ async function check() {
   await showResult(1, false);
   expect(nocontrols ? toolbar().parentNode === map.getDiv() : toolbar().parentNode === find('#controls-lt'), 'toolbar not in LEFT_TOP');
   await until(() => find('a[href="https://www.plonkit.net/australia"]'), 'answer guide missing');
+  // An add-on from another script: a toolbar button on Australian answers,
+  // its own options while on, and map clicks that open the Street View panel.
+  const addonLog = [];
+  let addonOn = false;
+  (window.MeridianMapToolsAddons ||= []).push({key: 'test-addon', label: 'Test add-on', icon: '<svg viewBox="0 0 24 24"></svg>',
+    available: ctx => ctx.answer?.country?.toLowerCase() === 'au', isOn: () => addonOn, toggle: () => { addonOn = !addonOn; },
+    info: () => '<button type="button" data-x>Option</button>', onClick: t => addonLog.push('click:' + !!t.closest('[data-x]')),
+    onMapClick: (p, ctx) => { addonLog.push('map'); return ctx.open('answer-pano', {lat: p.lat, lng: p.lng, label: 'Test dot'}); },
+    update: () => {}, detach: () => addonLog.push('detach')});
+  const addonBtn = () => find('[data-addon-toggle="test-addon"]');
+  await until(() => addonBtn(), 'add-on button missing on an Australian answer');
+  addonBtn().click();
+  expect(addonBtn().getAttribute('aria-pressed') === 'true' && find('[data-addon="test-addon"] [data-x]'), 'add-on did not turn on');
+  find('[data-addon="test-addon"] [data-x]').click();
+  click(513, 234);
+  await until(() => svPanel(), 'add-on map click did not open the panel');
+  expect(addonLog.join() === 'click:true,map', 'add-on calls: ' + addonLog.join());
+  find('[data-sv="close"]').click();
+  addonBtn().click();
+  expect(!find('[data-addon="test-addon"]'), 'add-on options stay after turning it off');
   // 1.x prefs: elevation became Google terrain, units stayed imperial.
   expect(map.getMapTypeId() === 'terrain', 'elevation did not migrate to terrain: ' + map.getMapTypeId());
   // The style button shows the style you are on and opens a menu.

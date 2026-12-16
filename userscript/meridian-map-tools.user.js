@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meridian Map Tools
 // @namespace    meridian-tools/map-tools
-// @version      2.4.0
+// @version      2.5.0
 // @description  After-the-guess review for GeoGuessr: map styles and coverage, Street View of the answer and your guess, ruler, saved spots, movement path and Plonkit guides.
 // @license      MIT
 // @homepageURL  https://github.com/tacksam/meridian-map-tools
@@ -2942,6 +2942,44 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   const peeks = typeof globalThis.createPinPeek === "function" && SV ? globalThis.createPinPeek({sv: SV, allowed, history: historyFor,
     open: (map, pano, origin) => panel?.open(map, pano, origin)}) : null;
 
+  // ---------- add-ons ----------
+  // Another userscript can add a tool to the toolbar, before or after this one
+  // loads: (window.MeridianMapToolsAddons ||= []).push(tool), or
+  // MeridianMapTools.register(tool). A tool is {key, label, icon (SVG markup),
+  // available(ctx), isOn(ctx), toggle(ctx), info(ctx) -> HTML shown under the
+  // toolbar while on, onClick(target, ctx), onChange(target, ctx),
+  // onMapClick({lat, lng}, ctx) -> true when handled, update(ctx), detach({map})}.
+  // ctx = {map, maps, answer: {lat, lng, country} | null, open(panoId, {lat, lng, label}), redraw()}.
+  // Add-ons are other scripts the user installed; their markup is theirs.
+  const addons = [];
+  const addonCall = (tool, name, ...args) => {
+    try { return typeof tool[name] === "function" ? tool[name](...args) : undefined; }
+    catch (e) { console.warn("[Meridian] add-on " + tool.key + ":", e); return undefined; }
+  };
+  function registerAddon(tool) {
+    if (!tool || typeof tool.key !== "string" || !/^[a-z][\w-]{0,30}$/.test(tool.key) || addons.some(t => t.key === tool.key)) return false;
+    addons.push(tool);
+    refreshAll();
+    return true;
+  }
+  function addonCtx(entry) {
+    const list = rounds?.rounds || [];
+    const pick = typeof entry.focusRound === "number" ? list.find(r => r.n === entry.focusRound) : list[rounds?.current ?? list.length - 1];
+    const a = pick?.answer;
+    const answer = a && Number.isFinite(a.lat) && Number.isFinite(a.lng) ? {lat: a.lat, lng: a.lng, country: a.country || null} : null;
+    return {map: entry.map, maps: window.google?.maps, answer,
+      open: (panoId, at = {}) => !!(panel && allowed() && attached.has(entry.map) && typeof panoId === "string" && panoId &&
+        panel.open(entry.map, {panoId}, {lat: at.lat, lng: at.lng, label: at.label || "Street View", what: at.what || "the dot"})),
+      redraw: () => { if (attached.has(entry.map)) drawPanel(entry); }};
+  }
+  const shownAddons = entry => { const ctx = addonCtx(entry); return addons.filter(t => addonCall(t, "available", ctx)).map(t => [t, ctx]); };
+  {
+    const queued = window.MeridianMapToolsAddons;
+    window.MeridianMapToolsAddons = {push: (...tools) => { for (const t of tools) registerAddon(t); return addons.length; }};
+    window.MeridianMapTools = Object.freeze({register: registerAddon});
+    if (Array.isArray(queued)) for (const t of queued) registerAddon(t);
+  }
+
   // ---------- rounds ----------
   // observeResults(allowed, onRounds, needed) gives a RoundSet or null.
   let rounds = null;
@@ -3109,6 +3147,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     const lat = event?.latLng?.lat?.(), lng = event?.latLng?.lng?.();
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     if (ruler.active) { ruler.addPoint(map, entry, lat, lng); return; }
+    for (const [t, ctx] of shownAddons(entry)) if (addonCall(t, "isOn", ctx) && addonCall(t, "onMapClick", {lat, lng}, ctx) === true) return;
     if (!coverageOn() || !panel || !SV) return;
     const radius = P.clickRadius(C.metresPerPixel(lat, map.getZoom?.() ?? 10));
     const serial = ++entry.clickSerial;
@@ -3133,7 +3172,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
 .meridian-layers{position:relative;margin:10px;z-index:1;font:500 12px/1.35 system-ui,-apple-system,sans-serif;color:#f2f2f6;user-select:none;overscroll-behavior:contain;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .meridian-layers.meridian-free{position:absolute;top:0;left:0;margin:0;z-index:9999}
 .meridian-layers *{box-sizing:border-box;text-transform:none;letter-spacing:normal}
-.meridian-layers-row{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
+.meridian-layers-row{display:inline-flex;flex-wrap:wrap;max-width:100%;gap:2px;padding:3px;border-radius:12px;background:rgba(18,21,31,.92);box-shadow:0 0 0 1px rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.3)}
 .meridian-layers-tg{position:relative;width:34px;height:34px;padding:6px;border:0;border-radius:9px;background:transparent;color:#e6e7ee;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none}
 .meridian-layers-tg:hover{background:rgba(255,255,255,.09);color:#ffcf4a}
 .meridian-layers-tg.on{color:#12151f;background:#ffcf4a}
@@ -3294,6 +3333,10 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   function drawPanel(entry) {
     const el = entry.control;
     const info = [];
+    // Add-ons first sync their own map layers (they may be gone on this round).
+    const actx = addonCtx(entry);
+    for (const t of addons) addonCall(t, "update", actx);
+    const addonList = shownAddons(entry);
     const chooser = rounds && F ? F.chooserHtml(rounds, entry.focusRound) : "";
     if (chooser) info.push(`<div>${chooser}</div>`);
     // Strength sliders stay in view while their layer is on.
@@ -3308,6 +3351,11 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       <div class="meridian-layers-note">Click to measure. Double-click ends a line.</div></div>`);
     else if (coverageOn() && entry.style?.coverageHidden) info.push('<div class="meridian-layers-note">Coverage shows once you zoom in.</div>');
     else if (coverageOn() && panel && !prefs.coverageHintSeen) info.push('<div class="meridian-layers-note">Click a blue line for Street View there.</div>');
+    for (const [t, ctx] of addonList) {
+      if (!addonCall(t, "isOn", ctx)) continue;
+      const html = addonCall(t, "info", ctx);
+      if (html) info.push(`<div data-addon="${esc(t.key)}">${html}</div>`);
+    }
     if (entry.note) info.push(`<div class="meridian-layers-note" role="status">${esc(entry.note)}</div>`);
     // One popover at a time, under the strip.
     if (entry.popover === "style" && styleOn()) info.push(stylePanel());
@@ -3321,7 +3369,9 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       [styleOn() ? styleButton(entry) : ""],
       [mapStyle && prefs.enabled.coverage ? button("coverage", `Street View coverage · ${coverageOn() ? "on" : "off"}`, coverageOn(), ` aria-pressed="${coverageOn()}"`, "Street View coverage") : "",
         prefs.enabled.ruler ? button("ruler", ruler.active ? "Ruler · on: click to measure, double-click ends a line" : "Ruler · off", ruler.active, ` aria-pressed="${ruler.active}"`, "Ruler") : "",
-        roundPaths(entry).length ? button("path", `Movement path · ${prefs.showPath ? "shown" : "hidden"}`, prefs.showPath, ` aria-pressed="${prefs.showPath}"`, "Movement path") : ""],
+        roundPaths(entry).length ? button("path", `Movement path · ${prefs.showPath ? "shown" : "hidden"}`, prefs.showPath, ` aria-pressed="${prefs.showPath}"`, "Movement path") : "",
+        ...addonList.map(([t, ctx]) => { const on = !!addonCall(t, "isOn", ctx), label = String(t.label || t.key);
+          return `<button type="button" class="meridian-layers-tg${on ? " on" : ""}" data-addon-toggle="${esc(t.key)}" data-tip="${esc(label)} · ${on ? "on" : "off"}" aria-label="${esc(label)}" aria-pressed="${on}">${t.icon || esc(label.slice(0, 2))}</button>`; })],
       [saved && prefs.enabled.saved ? button("saved", `Saved locations · ${saved.count}`, pop === "saved", ` aria-haspopup="true" aria-expanded="${pop === "saved"}" data-count="${saved.count > 999 ? "999+" : saved.count || ""}"`, `Saved locations (${saved.count})`) : "",
         plonkitButton(entry)],
       [button("settings", "Settings", pop === "settings", ` aria-haspopup="true" aria-expanded="${pop === "settings"}"`)]
@@ -3402,6 +3452,18 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   // ---------- events ----------
   function onControl(entry, event) {
     if (!allowed()) { event.preventDefault(); return; }
+    const addonToggle = event.target.closest("[data-addon-toggle]");
+    if (addonToggle?.dataset?.addonToggle) {
+      const tool = addons.find(t => t.key === addonToggle.dataset.addonToggle);
+      if (tool) { addonCall(tool, "toggle", addonCtx(entry)); refreshAll(); }
+      return;
+    }
+    const addonBox = event.target.closest("[data-addon]");
+    if (addonBox?.dataset?.addon) {
+      const tool = addons.find(t => t.key === addonBox.dataset.addon);
+      if (tool) addonCall(tool, "onClick", event.target, addonCtx(entry));
+      return;
+    }
     const t = event.target.closest("[data-toggle],[data-clear],[data-reset],[data-round],[data-saved],[data-maptype],[data-close]");
     if (!t) return;
     if (t.matches("[data-close]")) { closePopover(entry); return; }
@@ -3539,7 +3601,12 @@ function createRuler(C, attached, getPrefs, drawPanel) {
       event.stopPropagation();
       if (event.key === "Escape" && entry.popover && allowed() && !panel?.isOpen()) closePopover(entry);
     });
-    control.addEventListener("change", ({target}) => onChange(target));
+    control.addEventListener("change", ({target}) => {
+      const box = target.closest?.("[data-addon]");
+      const tool = box?.dataset?.addon ? addons.find(t => t.key === box.dataset.addon) : null;
+      if (tool) { if (allowed()) addonCall(tool, "onChange", target, addonCtx(entry)); return; }
+      onChange(target);
+    });
     control.addEventListener("input", ({target}) => { if (target.type === "range" && allowed()) setStrength(target, false); });
     entry.listeners.push(map.addListener("click", event => onMapClick(map, entry, event)));
     entry.listeners.push(map.addListener("dblclick", () => { if (ruler.active) entry.current = null; }));
@@ -3561,6 +3628,7 @@ function createRuler(C, attached, getPrefs, drawPanel) {
     // Each step on its own, so one failure can't leave the map styled.
     if (panel?.map === map) safely("panel", () => panel.close());
     if (peeks) safely("peeks", () => peeks.clear(map));
+    for (const t of addons) addonCall(t, "detach", {map});
     if (mapStyle) safely("map style", () => mapStyle.release(map, entry));
     try {
       for (const l of entry.listeners) l.remove();

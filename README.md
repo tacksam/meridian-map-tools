@@ -115,6 +115,7 @@ Developers can run `npm run build` and `npm test` with Node.js 22 or later. No d
 
 ## Changes
 
+- **2.5:** other userscripts can add their own tool to the toolbar (see [docs/addons.md](docs/addons.md)). The toolbar wraps on narrow screens.
 - **2.4:** GeoGuessr's bottom bar (Play again, Breakdown, the score) no longer covers the result map: it is hidden while the tools are on, Space still continues, and Settings brings it back. Screenshots are 1920×1080 photos of the view.
 - **2.3:** a separate Greasy Fork copy; 2.x becomes the main release.
 - **2.2:** a clearer toolbar with quick labels, a map style menu, one menu at a time, settings grouped by tool, and a grouped Street View bar. Clicking GeoGuessr's own pins opens this Street View. Saved spots are named after the place.
