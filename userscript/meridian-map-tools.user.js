@@ -2959,7 +2959,8 @@ function createRuler(C, attached, getPrefs, drawPanel) {
   function registerAddon(tool) {
     if (!tool || typeof tool.key !== "string" || !/^[a-z][\w-]{0,30}$/.test(tool.key) || addons.some(t => t.key === tool.key)) return false;
     addons.push(tool);
-    refreshAll();
+    // Tools queued before Map Tools loaded arrive while it is still starting.
+    setTimeout(() => refreshAll(), 0);
     return true;
   }
   function addonCtx(entry) {

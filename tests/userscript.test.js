@@ -27,7 +27,7 @@ test('the Greasy Fork copy differs only by leaving out the update URLs', () => {
 
 // A small page: GeoGuessr's result marker, one result map and a DOM just big
 // enough for the toolbar. The real bundle runs in it.
-function page(storage = new Map(), {controls = true} = {}) {
+function page(storage = new Map(), {controls = true, addons} = {}) {
   const state = {playing: true, result: false, calls: 0, reads: 0, listeners: 0, bb: false};
   class El {
     constructor(tag) { this.tagName = String(tag).toUpperCase(); this.style = {}; this.dataset = {}; this.on = {}; this.kids = []; this.classes = new Set(); this.innerHTML = ''; this.isConnected = true; }
@@ -86,6 +86,7 @@ function page(storage = new Map(), {controls = true} = {}) {
     return Promise.resolve({ok: true, clone: () => ({async json() { state.reads++; return data; }})});
   }};
   win.top = win;
+  if (addons) win.MeridianMapToolsAddons = addons;
   const location = new URL('https://www.geoguessr.com/game/example');
   vm.runInNewContext(build(), {AbortController, unsafeWindow: win, document, URL, URLSearchParams, location, console,
     setInterval(fn) { state.tick = fn; }, setTimeout() {}, clearTimeout() {}, getComputedStyle: () => ({}),
@@ -298,4 +299,11 @@ test('installer runs in the page (no grants), no embedded pack, and updates only
   }
   assert.doesNotMatch(script, /GM_xmlhttpRequest|carmeta|carPack|car meta|meridian-cars|MCM1|CC BY-NC|atob\(|base64,/i);
   assert.ok(Buffer.byteLength(script) < 200 * 1024);
+});
+
+test('add-ons queued before Map Tools loads are registered without breaking start-up', () => {
+  const tool = {key: 'early-tool', label: 'Early', available: () => false};
+  const p = page(new Map(), {addons: [tool]});
+  assert.equal(typeof p.tick, 'function', 'Map Tools did not finish starting');
+  p.tick();
 });
